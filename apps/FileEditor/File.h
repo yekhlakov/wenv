@@ -44,6 +44,14 @@ std::pair<std::wstring, std::vector<std::pair<int, int>>> expand_tabs (const std
 // lead byte; a malformed lead byte is treated as a single byte
 int utf8_char_length (char lead);
 
+// The byte offset of the start of the utf-8 character immediately to the right
+// of the given byte position on the line, or the end of the line if none
+int utf8_next_pos (const std::string &raw, int pos);
+
+// The byte offset of the start of the utf-8 character immediately to the left
+// of the given byte position on the line, or 0 if none
+int utf8_prev_pos (const std::string &raw, int pos);
+
 // The tab width of the file editor, stored in the given persistent context, so
 // it survives restarts. A fresh environment uses 4. The width is kept within
 // the 1..9 range the display assumes

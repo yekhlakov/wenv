@@ -102,6 +102,48 @@ int utf8_char_length (char lead)
 	return 1;
 }
 
+int utf8_next_pos (const std::string &raw, int pos)
+{
+	auto len = (int) raw.size ();
+
+	if (pos < 0)
+	{
+		return 0;
+	}
+
+	if (pos >= len)
+	{
+		return len;
+	}
+
+	auto step = utf8_char_length (raw[pos]);
+
+	if (pos + step > len)
+	{
+		return len;
+	}
+
+	return pos + step;
+}
+
+int utf8_prev_pos (const std::string &raw, int pos)
+{
+	if (pos <= 0)
+	{
+		return 0;
+	}
+
+	auto index = pos - 1;
+
+	// Skip continuation bytes (10xxxxxx)
+	while (index > 0 && ((unsigned char) raw[index] & 0xC0) == 0x80)
+	{
+		index--;
+	}
+
+	return index;
+}
+
 // Convert a whole sequence with Win32. An empty result means the source could
 // not be converted (or was empty)
 static std::wstring decode_multibyte (const std::string &bytes, UINT code_page, DWORD flags = 0)

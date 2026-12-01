@@ -801,7 +801,18 @@ bool FileEditor::handle_keydown (unsigned int key, int modifiers)
 			}
 			else
 			{
-				(*cursor_pos)--;
+				auto file = get_file ();
+
+				if (file != nullptr && *cursor_line >= 0 && *cursor_line < (int) file->lines.size ())
+				{
+					auto it = file->lines.begin ();
+					std::advance (it, *cursor_line);
+					*cursor_pos = utf8_prev_pos (it->raw_data, *cursor_pos);
+				}
+				else
+				{
+					(*cursor_pos)--;
+				}
 			}
 		}
 		else if (key == VK_RIGHT)
@@ -813,7 +824,18 @@ bool FileEditor::handle_keydown (unsigned int key, int modifiers)
 			}
 			else
 			{
-				(*cursor_pos)++;
+				auto file = get_file ();
+
+				if (file != nullptr && *cursor_line >= 0 && *cursor_line < (int) file->lines.size ())
+				{
+					auto it = file->lines.begin ();
+					std::advance (it, *cursor_line);
+					*cursor_pos = utf8_next_pos (it->raw_data, *cursor_pos);
+				}
+				else
+				{
+					(*cursor_pos)++;
+				}
 			}
 		}
 		else if (key == VK_PRIOR)
