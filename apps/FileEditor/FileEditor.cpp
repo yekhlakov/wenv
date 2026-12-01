@@ -332,8 +332,8 @@ void FileEditor::redraw (const std::string &path)
 
 	if (file == nullptr || viewed_path == nullptr || *viewed_path != full_path)
 	{
-		// A different file was requested - load it
-		file = new File { full_path };
+		// A different file was requested - load it with its remembered encoding
+		file = new File { full_path, current_display->get_persistent_context () };
 
 		current_context->set ("file", file);
 		current_context->set ("viewed-path", new std::wstring { full_path });

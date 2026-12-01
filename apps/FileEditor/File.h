@@ -20,6 +20,16 @@ struct FileLine
 	std::string newline;
 };
 
+// The encoding a file was opened with. It is detected from the first bytes of
+// the file and remembered in the persistent context, so the file is saved
+// back in the same encoding. The content of the editor is always UTF-8.
+enum class FileEncoding
+{
+	utf8,
+	utf16,
+	binary
+};
+
 // The total number of lines is not known until the entire file is loaded.
 // Use this as the line count when it is still unknown.
 constexpr int UNKNOWN_LINE_COUNT = -1;
@@ -70,6 +80,10 @@ class File
 	int bom_offset = 0;
 	bool fully_loaded = false;
 
+	// The encoding of the file on disk and the byte order of its UTF-16 content
+	FileEncoding encoding = FileEncoding::utf8;
+	bool utf16_be = false;
+
 	// The tab width longest_expanded was measured with
 	int measured_tab_width = 4;
 
@@ -81,7 +95,9 @@ public:
 	// the first few newlines of the content, the Windows CRLF by default
 	std::string newline = "\r\n";
 
-	File (const std::wstring &path);
+	// The persistent context keeps the encoding of the file between sessions;
+	// without one the encoding is only detected for this opening
+	File (const std::wstring &path, ::Wenv::Context *persistent_context = nullptr);
 	~File ();
 
 	File (const File &) = delete;
@@ -90,6 +106,7 @@ public:
 	bool is_loaded () const { return handle != INVALID_HANDLE_VALUE || fully_loaded; }
 	bool is_fully_loaded () const { return fully_loaded; }
 	std::uint64_t get_file_size () const { return total_size; }
+	FileEncoding get_encoding () const { return encoding; }
 	int get_line_count () const { return fully_loaded ? (int) lines.size () : UNKNOWN_LINE_COUNT; }
 
 	// Expand the line with the current tab width and widen longest_expanded

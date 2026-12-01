@@ -10,6 +10,29 @@
 namespace Wenv::Apps
 {
 
+// The encoding name is shown in a six-character field with two whitespace
+// guards on either side, so the right-aligned parts keep a stable width
+static std::wstring encoding_part (FileEncoding encoding)
+{
+	const wchar_t *name = L"u8";
+
+	if (encoding == FileEncoding::utf16)
+	{
+		name = L"u16";
+	}
+	else if (encoding == FileEncoding::binary)
+	{
+		name = L"bin";
+	}
+
+	std::wstring part { L"  " };
+	part += name;
+	part.resize (8, L' ');
+	part += L"  ";
+
+	return part;
+}
+
 void FileEditorStatusBar::draw (::Wenv::Display::Display &display, const std::string &path, ::Wenv::Display::Rect client_area)
 {
 	App::draw (display, path, client_area);
@@ -94,7 +117,8 @@ void FileEditorStatusBar::redraw (const std::string &path)
 				{ std::format (L"{}", display_pos + 1), past_line_end },
 				{ *overwrite_mode ? L"  Ove" : L"  Ins", false },
 				{ std::format (L"  T{}", tab_width), false },
-				{ newline_part, false }
+				{ newline_part, false },
+				{ encoding_part (file->get_encoding ()), false }
 			};
 		}
 		else
@@ -109,7 +133,8 @@ void FileEditorStatusBar::redraw (const std::string &path)
 				{ count_part, false },
 				{ std::format (L"  Col {}", *left + 1), false },
 				{ std::format (L"  T{}", tab_width), false },
-				{ newline_part, false }
+				{ newline_part, false },
+				{ encoding_part (file->get_encoding ()), false }
 			};
 		}
 	}

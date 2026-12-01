@@ -102,6 +102,172 @@ int utf8_char_length (char lead)
 	return 1;
 }
 
+// Convert a whole sequence with Win32. An empty result means the source could
+// not be converted (or was empty)
+static std::wstring decode_multibyte (const std::string &bytes, UINT code_page, DWORD flags = 0)
+{
+	if (bytes.empty ())
+	{
+		return {};
+	}
+
+	auto length = MultiByteToWideChar (code_page, flags, bytes.data (), (int) bytes.size (), nullptr, 0);
+	if (length <= 0)
+	{
+		return {};
+	}
+
+	std::wstring wide ((size_t) length, L'\0');
+	MultiByteToWideChar (code_page, flags, bytes.data (), (int) bytes.size (), wide.data (), length);
+
+	return wide;
+}
+
+static std::string encode_multibyte (const std::wstring &wide, UINT code_page)
+{
+	if (wide.empty ())
+	{
+		return {};
+	}
+
+	auto length = WideCharToMultiByte (code_page, 0, wide.data (), (int) wide.size (), nullptr, 0, nullptr, nullptr);
+	if (length <= 0)
+	{
+		return {};
+	}
+
+	std::string bytes ((size_t) length, '\0');
+	WideCharToMultiByte (code_page, 0, wide.data (), (int) wide.size (), bytes.data (), length, nullptr, nullptr);
+
+	return bytes;
+}
+
+// On Windows a wchar_t is one UTF-16 code unit, so UTF-16 needs no Win32
+// conversion: the code units are copied, swapping the bytes of the big endian
+// flavor
+static std::wstring utf16_to_wide (const std::string &raw, bool be)
+{
+	std::wstring wide;
+	wide.reserve (raw.size () / 2);
+
+	for (size_t i = 0; i + 1 < raw.size (); i += 2)
+	{
+		auto lo = (unsigned char) raw[i];
+		auto hi = (unsigned char) raw[i + 1];
+		wide += (wchar_t) (be ? (lo << 8) | hi : (hi << 8) | lo);
+	}
+
+	return wide;
+}
+
+static std::string wide_to_utf16 (const std::wstring &wide, bool be)
+{
+	std::string raw;
+	raw.reserve (wide.size () * 2);
+
+	for (wchar_t ch : wide)
+	{
+		auto unit = (unsigned int) ch;
+
+		if (be)
+		{
+			raw += (char) (unit >> 8);
+			raw += (char) (unit & 0xFF);
+		}
+		else
+		{
+			raw += (char) (unit & 0xFF);
+			raw += (char) (unit >> 8);
+		}
+	}
+
+	return raw;
+}
+
+// Binary content is exposed as one character per byte, so every byte can be
+// displayed, edited and written back unchanged
+static std::string binary_to_utf8 (const std::string &raw)
+{
+	std::wstring wide;
+
+	for (unsigned char b : raw)
+	{
+		wide += (wchar_t) b;
+	}
+
+	return encode_multibyte (wide, CP_UTF8);
+}
+
+static std::string utf8_to_binary (const std::string &utf8)
+{
+	auto wide = decode_multibyte (utf8, CP_UTF8);
+	std::string raw;
+	raw.reserve (wide.size ());
+
+	for (wchar_t ch : wide)
+	{
+		raw += (char) (ch <= 0xFF ? ch : L'?');
+	}
+
+	return raw;
+}
+
+// The BOM decides for UTF-16, otherwise the first hundred bytes must be valid
+// UTF-8 and contain no zero bytes for the file to be treated as text
+static FileEncoding detect_encoding (const std::string &raw, bool &utf16_be)
+{
+	if (raw.size () >= 3
+		&& (unsigned char) raw[0] == 0xEF
+		&& (unsigned char) raw[1] == 0xBB
+		&& (unsigned char) raw[2] == 0xBF)
+	{
+		return FileEncoding::utf8;
+	}
+
+	if (raw.size () >= 2 && (unsigned char) raw[0] == 0xFF && (unsigned char) raw[1] == 0xFE)
+	{
+		utf16_be = false;
+		return FileEncoding::utf16;
+	}
+
+	if (raw.size () >= 2 && (unsigned char) raw[0] == 0xFE && (unsigned char) raw[1] == 0xFF)
+	{
+		utf16_be = true;
+		return FileEncoding::utf16;
+	}
+
+	auto sample = raw.substr (0, min ((size_t) 100, raw.size ()));
+	if (sample.find ('\0') != std::string::npos)
+	{
+		return FileEncoding::binary;
+	}
+
+	// A UTF-8 sequence cut in half by the end of the sample is not an
+	// invalid sequence, so the incomplete tail is left out of the check
+	auto end = sample.size ();
+	auto start = end;
+
+	while (start > 0 && ((unsigned char) sample[start - 1] & 0xC0) == 0x80)
+	{
+		start--;
+	}
+
+	// The last byte can itself be the beginning of an incomplete sequence
+	if (start == end && end > 0)
+	{
+		start = end - 1;
+	}
+
+	if (start + (size_t) utf8_char_length (sample[start]) > end)
+	{
+		end = start;
+	}
+
+	auto length = MultiByteToWideChar (CP_UTF8, MB_ERR_INVALID_CHARS, sample.data (), (int) end, nullptr, 0);
+
+	return length > 0 ? FileEncoding::utf8 : FileEncoding::binary;
+}
+
 int * get_tab_width (::Wenv::Context *persistent_context)
 {
 	auto tab_width = persistent_context->get<int> ("tab-width", [] () { return new int { 4 }; });
@@ -207,7 +373,7 @@ int file_line_raw_pos (File *file, int line, int display_pos, int tab_width)
 	return pos;
 }
 
-File::File (const std::wstring &file_path)
+File::File (const std::wstring &file_path, ::Wenv::Context *persistent_context)
 	: path { file_path }
 {
 	handle = CreateFileW (
@@ -267,42 +433,119 @@ File::File (const std::wstring &file_path)
 
 	raw.resize (actually_read);
 
-	// Detect and skip UTF-8 BOM
-	if (raw.size () >= 3
-		&& (unsigned char) raw[0] == 0xEF
-		&& (unsigned char) raw[1] == 0xBB
-		&& (unsigned char) raw[2] == 0xBF)
+	// The encoding found on disk is remembered per file; a stored choice
+	// takes precedence, so the file keeps its encoding between sessions
+	encoding = detect_encoding (raw, utf16_be);
+
+	if (persistent_context != nullptr)
 	{
-		bom_offset = 3;
-		raw.erase (0, 3);
+		auto key = std::string { "encoding:" } + maxy::strings::wchartoutf8 (path);
+		auto stored = persistent_context->get<int> (key, [this] () { return new int { (int) encoding }; });
+
+		*stored = std::clamp (*stored, 0, 2);
+		encoding = (FileEncoding) *stored;
 	}
 
-	// Determine the newline of the file before the line splitting
-	detect_newline (raw);
+	// Strip the BOM of the source file, if any. A binary file keeps all its
+	// bytes, including a BOM-looking beginning
+	if (encoding != FileEncoding::binary)
+	{
+		if (raw.size () >= 3
+			&& (unsigned char) raw[0] == 0xEF
+			&& (unsigned char) raw[1] == 0xBB
+			&& (unsigned char) raw[2] == 0xBF)
+		{
+			bom_offset = 3;
+		}
+		else if (raw.size () >= 2 && (unsigned char) raw[0] == 0xFF && (unsigned char) raw[1] == 0xFE)
+		{
+			bom_offset = 2;
+			utf16_be = false;
+		}
+		else if (raw.size () >= 2 && (unsigned char) raw[0] == 0xFE && (unsigned char) raw[1] == 0xFF)
+		{
+			bom_offset = 2;
+			utf16_be = true;
+		}
+
+		if (bom_offset > 0)
+		{
+			raw.erase (0, bom_offset);
+		}
+	}
 
 	// The number of raw bytes consumed from the file for the loaded content
 	bytes_read = actually_read - bom_offset;
 
-	// Split the raw bytes into FileLine's, keeping the raw byte content
-	// and the newline of each line
-	std::string cur;
-	split_lines (lines, raw, cur, bytes_read + bom_offset < total_size);
+	if (encoding == FileEncoding::utf8)
+	{
+		// UTF-8 is kept as read and can be loaded in chunks on demand
+		detect_newline (raw);
 
-	// Last partial line (no trailing newline)
+		std::string cur;
+		split_lines (lines, raw, cur, bytes_read + bom_offset < total_size);
+
+		lines.push_back ({ cur });
+
+		for (auto &l : lines)
+		{
+			measure (l);
+		}
+
+		if (total_size <= ONE_MB)
+		{
+			fully_loaded = true;
+			CloseHandle (handle);
+			handle = INVALID_HANDLE_VALUE;
+		}
+
+		return;
+	}
+
+	// The other encodings are converted as a whole: a chunk boundary could
+	// otherwise fall in the middle of a UTF-16 character
+	while (bytes_read + bom_offset < total_size)
+	{
+		auto chunk_size = (size_t) min (total_size - bytes_read - bom_offset, ONE_MB);
+		std::string next (chunk_size, '\0');
+		DWORD got { 0 };
+
+		if (!ReadFile (handle, next.data (), (DWORD) chunk_size, &got, nullptr) || got == 0)
+		{
+			break;
+		}
+
+		next.resize (got);
+		raw += next;
+		bytes_read += got;
+	}
+
+	CloseHandle (handle);
+	handle = INVALID_HANDLE_VALUE;
+	fully_loaded = true;
+
+	// The editor works with UTF-8, whatever the encoding of the file
+	std::string utf8;
+
+	if (encoding == FileEncoding::utf16)
+	{
+		utf8 = encode_multibyte (utf16_to_wide (raw, utf16_be), CP_UTF8);
+	}
+	else
+	{
+		utf8 = binary_to_utf8 (raw);
+	}
+
+	detect_newline (utf8);
+
+	std::string cur;
+	split_lines (lines, utf8, cur, false);
+
 	lines.push_back ({ cur });
 
-	// Determine the longest expanded line of the loaded content
 	for (auto &l : lines)
 	{
 		measure (l);
-	}
-
-	// If the file is small enough, we are done
-	if (total_size <= ONE_MB)
-	{
-		fully_loaded = true;
-		CloseHandle (handle);
-		handle = INVALID_HANDLE_VALUE;
 	}
 }
 
@@ -473,20 +716,37 @@ bool File::save ()
 	// The whole content is needed for the reconstruction
 	load_all ();
 
-	// The content: the BOM of the source file (if any), then every line
-	// followed by its own newline, so the pre-existing lines keep the
-	// newline they had in the file
-	std::string content;
-
-	if (bom_offset > 0)
-	{
-		content += "\xEF\xBB\xBF";
-	}
+	// The lines are kept as UTF-8 by the editor; they are joined with their
+	// own newlines, so the pre-existing lines keep the newline they had
+	std::string utf8;
 
 	for (auto &l : lines)
 	{
-		content += l.raw_data;
-		content += l.newline;
+		utf8 += l.raw_data;
+		utf8 += l.newline;
+	}
+
+	// The content is written in the encoding the file was opened with
+	std::string content;
+
+	if (encoding == FileEncoding::utf16)
+	{
+		auto wide = decode_multibyte (utf8, CP_UTF8);
+		content = utf16_be ? "\xFE\xFF" : "\xFF\xFE";
+		content += wide_to_utf16 (wide, utf16_be);
+	}
+	else if (encoding == FileEncoding::binary)
+	{
+		content = utf8_to_binary (utf8);
+	}
+	else
+	{
+		if (bom_offset > 0)
+		{
+			content += "\xEF\xBB\xBF";
+		}
+
+		content += utf8;
 	}
 
 	// The previous content is replaced with the new one
