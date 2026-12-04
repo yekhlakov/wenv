@@ -51,6 +51,11 @@ class ModalEncodingList : public App
 	// Move the list by the given number of entries, keeping it within bounds
 	void scroll_by (int delta, int count);
 
+	// Move the selected entry by the given number of entries (clamped to the
+	// list ends), keep it in view and redraw. Both the arrow keys and the
+	// mouse wheel roll the selection this way
+	bool move_selected (int delta);
+
 	// Switch the current file to the given entry and close the modal
 	void apply (const ModalEncodingEntry &entry);
 
@@ -71,6 +76,7 @@ public:
 	void draw (::Wenv::Display::Display &display, const std::string &path, ::Wenv::Display::Rect client_area) override;
 	void redraw (const std::string &path) override;
 	bool handle_keydown (unsigned int key, int modifiers) override;
+	bool handle_mouse_wheel (::Wenv::Display::Rect client_area, ::Wenv::Display::Pos position, int direction, int modifiers) override;
 	bool handle_click (::Wenv::Display::Rect client_area, ::Wenv::Display::Pos position, int modifiers) override;
 };
 } // namespace Wenv::Apps

@@ -136,13 +136,13 @@ void Window::handle_mousemove (WPARAM wParam, LPARAM lParam)
 	mouse_x = LOWORD (lParam);
 	mouse_y = HIWORD (lParam);
 
-	// The moves with the left button held down are the drags: they are
+	// The moves with a mouse button held down are the drags: they are
 	// forwarded to the focused app of the current display, the app that
 	// could have started the drag with the button press
-	if ((wParam & MK_LBUTTON) && current_display != nullptr && char_width > 0 && char_height > 0)
+	if ((wParam & (MK_LBUTTON | MK_RBUTTON)) && current_display != nullptr && char_width > 0 && char_height > 0)
 	{
-		// Modifier state: 1 = Ctrl, 2 = Shift, 4 = Alt (the same encoding
-		// the mouse clicks use)
+		// Modifier state: 1 = Ctrl, 2 = Shift, 4 = Alt, 256 = the right
+		// button is the one held down (the same encoding the clicks use)
 		int mods = 0;
 
 		if (wParam & MK_CONTROL)
@@ -157,6 +157,10 @@ void Window::handle_mousemove (WPARAM wParam, LPARAM lParam)
 		{
 			mods |= 4;
 		}
+		if (wParam & MK_RBUTTON)
+		{
+			mods |= ::Wenv::Apps::MOUSE_RIGHT_BUTTON;
+		}
 
 		if (current_display->handle_mouse_move (mouse_x / char_width, mouse_y / char_height, mods))
 		{
@@ -168,22 +172,24 @@ void Window::handle_mousemove (WPARAM wParam, LPARAM lParam)
 	invalidate_modified ();
 }
 
-void Window::handle_mouse_click (WPARAM wParam, LPARAM lParam)
+void Window::handle_mouse_click (WPARAM wParam, LPARAM lParam, bool right_button, bool double_click)
 {
 	if (current_display == nullptr || char_width <= 0 || char_height <= 0)
 	{
 		return;
 	}
 
-	// Keep the left button pressed-state table in sync with the up event
-	key_state[VK_LBUTTON] = true;
+	// Keep the pressed-state table of the clicked button in sync with the
+	// up event that ends it
+	key_state[right_button ? VK_RBUTTON : VK_LBUTTON] = true;
 
 	// The click position in pixels converted to character cells
 	auto x = LOWORD (lParam) / char_width;
 	auto y = HIWORD (lParam) / char_height;
 
 	// Modifier state: 1 = Ctrl, 2 = Shift, 4 = Alt (the mouse messages report
-	// only the first two; alt is read from the pressed-key table)
+	// only the first two; alt is read from the pressed-key table), plus the
+	// bits telling the button the click came from and its count
 	int mods = 0;
 
 	if (wParam & MK_CONTROL)
@@ -198,8 +204,45 @@ void Window::handle_mouse_click (WPARAM wParam, LPARAM lParam)
 	{
 		mods |= 4;
 	}
+	if (right_button)
+	{
+		mods |= ::Wenv::Apps::MOUSE_RIGHT_BUTTON;
+	}
+	if (double_click)
+	{
+		mods |= ::Wenv::Apps::MOUSE_DOUBLE_CLICK;
+	}
 
 	if (current_display->handle_mouse_click (x, y, mods))
+	{
+		invalidate_modified ();
+	}
+}
+
+// A mouse wheel notch: the message reports the wheel position in screen
+// coordinates, so they are converted into the client ones before the
+// division into character cells; the event is then passed to the app under
+// the mouse
+void Window::handle_mouse_wheel (WPARAM wParam, LPARAM lParam)
+{
+	if (current_display == nullptr || char_width <= 0 || char_height <= 0)
+	{
+		return;
+	}
+
+	// The signed wheel delta: one notch is WHEEL_DELTA and rolls one step,
+	// up (the negative direction) or down (the positive one)
+	auto delta = (short) HIWORD (wParam);
+
+	if (delta == 0)
+	{
+		return;
+	}
+
+	POINT point { (short) LOWORD (lParam), (short) HIWORD (lParam) };
+	ScreenToClient (hwnd, &point);
+
+	if (current_display->handle_mouse_wheel (point.x / char_width, point.y / char_height, delta > 0 ? -1 : 1, current_mods ()))
 	{
 		invalidate_modified ();
 	}

@@ -127,9 +127,30 @@ public:
 	virtual void draw (::Wenv::Display::Display &display, const std::string &path, ::Wenv::Display::Rect client_area) override;
 	virtual void redraw (const std::string &path) override;
 	virtual bool handle_click (::Wenv::Display::Rect client_area, ::Wenv::Display::Pos position, int modifiers) override;
+	virtual bool handle_mouse_drag (::Wenv::Display::Rect client_area, ::Wenv::Display::Pos position, int modifiers) override;
+	virtual bool handle_mouse_wheel (::Wenv::Display::Rect client_area, ::Wenv::Display::Pos position, int direction, int modifiers) override;
 	virtual bool handle_keydown (unsigned int key, int modifiers) override;
+	virtual bool handle_keyup (unsigned int key, int modifiers) override;
 
 	void redraw_all (const std::string &path);
+
+	// Toggle the selection of the entry at the given index of the shown
+	// listing; the parent directory entry cannot be selected
+	void toggle_entry_selection (int idx);
+
+	// Change into the directory entry at the given index of the shown
+	// listing: the cached listing, the selection and the remembered
+	// highlight of the directory being left are forgotten
+	void enter_entry_directory (int idx);
+
+	// Open the entry at the given index of the shown listing the way the
+	// Windows shell opens a double-clicked file; a directory is left alone
+	void shell_open_entry (int idx);
+
+	// The right-button selection drag: whether it is in progress and the
+	// index of the entry toggled last (an entry is toggled once per visit)
+	bool right_drag_selecting = false;
+	int drag_toggled_idx = -1;
 
 	inline static const int SORT_MODE_DEFAULT = 0;
 	inline static const int SORT_MODE_NAME = 0;

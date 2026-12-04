@@ -6,6 +6,12 @@
 namespace Wenv::Apps
 {
 
+// The mouse events carry the keyboard modifiers in their modifiers argument
+// (1 = Ctrl, 2 = Shift, 4 = Alt) along with the bits below telling which
+// button the event came from and whether it is a double click
+inline constexpr int MOUSE_RIGHT_BUTTON = 256;
+inline constexpr int MOUSE_DOUBLE_CLICK = 512;
+
 // The application
 class App
 {
@@ -45,16 +51,27 @@ public:
 	virtual void blur () {}
 
 	// The core calls this function when the app gets clicked. The position is
-	// relative to the client area top-left. The function must return true when
-	// the click changed the app state and a redraw of the app is needed
+	// relative to the client area top-left; the modifiers tell the keyboard
+	// modifiers held (1 = Ctrl, 2 = Shift, 4 = Alt) along with the button
+	// (MOUSE_RIGHT_BUTTON) and the click count (MOUSE_DOUBLE_CLICK). The
+	// function must return true when the click changed the app state and a
+	// redraw of the app is needed
 	virtual bool handle_click (::Wenv::Display::Rect client_area, ::Wenv::Display::Pos position, int modifiers) { return false; }
 
-	// The core calls this function while the user moves the mouse with the
-	// left button held down (a drag). The event goes to the focused app of
+	// The core calls this function while the user moves the mouse with a
+	// mouse button held down (a drag). The event goes to the focused app of
 	// the display; the position is relative to the client area top-left and
-	// may lie outside of it when the drag has left the area. Returns true
-	// when the drag changed the app state and a redraw is needed
+	// may lie outside of it when the drag has left the area; the modifiers
+	// tell which button is held down. Returns true when the drag changed the
+	// app state and a redraw is needed
 	virtual bool handle_mouse_drag (::Wenv::Display::Rect client_area, ::Wenv::Display::Pos position, int modifiers) { return false; }
+
+	// The core calls this function when the user rolls the mouse wheel over
+	// the app: the event goes to the app under the mouse (a modal one when a
+	// modal is visible). The direction is -1 for a notch up and 1 for a notch
+	// down; the position is relative to the client area top-left. Returns
+	// true when the wheel changed the app state and a redraw is needed
+	virtual bool handle_mouse_wheel (::Wenv::Display::Rect client_area, ::Wenv::Display::Pos position, int direction, int modifiers) { return false; }
 
 	// The core calls this function when the user presses a key AND the app is in
 	// focus. Returns false when the event was a no-op; true when it changed the

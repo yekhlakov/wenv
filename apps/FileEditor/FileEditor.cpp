@@ -657,6 +657,12 @@ void FileEditor::redraw (const std::string &path)
 
 bool FileEditor::handle_click (::Wenv::Display::Rect client_area, ::Wenv::Display::Pos position, int modifiers)
 {
+	// Only the plain left-button clicks react in the editor
+	if (modifiers & (MOUSE_RIGHT_BUTTON | MOUSE_DOUBLE_CLICK))
+	{
+		return false;
+	}
+
 	if (current_context == nullptr)
 	{
 		return false;

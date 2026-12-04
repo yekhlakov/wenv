@@ -2247,6 +2247,116 @@ void FileList::redraw(const std::string &path)
 	}
 }
 
+// Toggle the selection of the entry at the given index of the shown listing;
+// the parent directory entry cannot be selected
+void FileList::toggle_entry_selection (int idx)
+{
+	auto pwd = get_pwd ();
+	auto lst = get_sorted_file_list ();
+
+	if (idx < 0 || idx >= (int) lst->size ())
+	{
+		return;
+	}
+
+	auto entry_name = std::wstring { (*lst)[idx].cFileName };
+
+	// The parent directory cannot be selected
+	if (entry_name == L"..")
+	{
+		return;
+	}
+
+	auto selected = get_selected_files ();
+	auto &fd = (*lst)[idx];
+	auto size = ((unsigned long long) fd.nFileSizeHigh << 32) | fd.nFileSizeLow;
+	auto is_dir = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+
+	auto full_name = make_full_path (*pwd, entry_name);
+	auto pos = std::find (selected->begin (), selected->end (), full_name);
+
+	if (pos != selected->end ())
+	{
+		// The entry leaves the selection along with its share of the totals
+		selected->erase (pos);
+		apply_stats (current_context, is_dir, size, false);
+	}
+	else
+	{
+		// The entry joins the selection along with its share of the totals
+		selected->push_back (full_name);
+		apply_stats (current_context, is_dir, size, true);
+	}
+}
+
+// Change into the directory entry at the given index of the shown listing:
+// the working directory moves there and the cached listing, the selection
+// and the remembered highlight of the directory being left are forgotten,
+// so the panel rescans on the next redraw
+void FileList::enter_entry_directory (int idx)
+{
+	auto pwd = get_pwd ();
+	auto next = std::wstring { (*get_sorted_file_list ())[idx].cFileName };
+
+	if (next == L"..")
+	{
+		// Forget the selected file of the directory we are leaving,
+		// so when we come back we start from zero
+		current_context->erase ("selected-file-idx " + maxy::strings::wchartoutf8 (*pwd));
+
+		// go up
+		*pwd += L"\\..";
+		wchar_t buf[2000];
+		PathCanonicalize (buf, pwd->c_str ());
+		*pwd = buf;
+	}
+	else
+	{
+		// go down
+		if (pwd->back () != L'\\')
+		{
+			*pwd += L"\\";
+		}
+		*pwd += next;
+	}
+
+	current_context->erase ("list");
+	current_context->erase ("sorted-list");
+
+	// The selection belongs to the directory being left
+	current_context->erase ("selected-files");
+	current_context->erase ("selected-stats");
+}
+
+// Open the entry at the given index of the shown listing the way the Windows
+// shell opens a double-clicked file: an executable runs, a document or an
+// image opens in the application registered for its type. A directory is
+// left alone: descending into it is the business of the caller
+void FileList::shell_open_entry (int idx)
+{
+	auto pwd = get_pwd ();
+	auto lst = get_sorted_file_list ();
+
+	if (pwd == nullptr || idx < 0 || idx >= (int) lst->size ())
+	{
+		return;
+	}
+
+	auto &fd = (*lst)[idx];
+
+	// A directory is not a file to open
+	if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+	{
+		return;
+	}
+
+	auto path = make_full_path (*pwd, std::wstring { fd.cFileName });
+
+	// The shell starts the application with the working directory of the
+	// panel as its own, so the relative-path executables find their data
+	ShellExecuteW (nullptr, L"open", path.c_str (), nullptr, pwd->c_str (), SW_SHOWNORMAL);
+}
+
 bool FileList::handle_click (::Wenv::Display::Rect client_area, ::Wenv::Display::Pos position, int modifiers)
 {
 	auto path = *get_focused_path ();
@@ -2256,7 +2366,7 @@ bool FileList::handle_click (::Wenv::Display::Rect client_area, ::Wenv::Display:
 		// Steal the focus if needed
 		auto target_context = current_context;
 		auto old_context = current_display->focused_context;
-		
+
 		// Temporarily set the old context and redraw (to reflect loss of focus)
 		with_context (old_context);
 		current_display->focused_context = nullptr;
@@ -2267,18 +2377,23 @@ bool FileList::handle_click (::Wenv::Display::Rect client_area, ::Wenv::Display:
 		// the redraw with "new" context will occur later
 	}
 
+	// The sort-mode toggle and the plain highlight move belong to the plain
+	// left-button clicks only; the right button selects, the double click
+	// opens
+	auto is_right_button = (modifiers & MOUSE_RIGHT_BUTTON) != 0;
+	auto is_double_click = (modifiers & MOUSE_DOUBLE_CLICK) != 0;
+
 	auto pwd = get_pwd ();
-	auto sort_mode = get_sort_mode ();
 	auto sorted_lst = get_sorted_file_list ();
 	auto idx = get_selected_file_idx (current_context, *pwd);
 	auto list_offset = get_list_offset ();
 	auto list_size = client_area.height - 1;
 
-	if (position.y == 0 && name[0] != L'2')
+	if (!is_right_button && !is_double_click && position.y == 0 && name[0] != L'2')
 	{
 		// The sort-mode indication is drawn on the first row of the leftmost
 		// column; toggling it flips between ascending and descending
-		*sort_mode ^= 1;
+		*get_sort_mode () ^= 1;
 		current_context->erase ("sorted-list");
 	}
 	else if (position.y >= 1 && position.y - 1 < list_size)
@@ -2295,7 +2410,32 @@ bool FileList::handle_click (::Wenv::Display::Rect client_area, ::Wenv::Display:
 
 		if (sorted_lst != nullptr && file_idx < (int) sorted_lst->size ())
 		{
-			*idx = file_idx;
+			if (is_right_button)
+			{
+				// The right button toggles the selection of the entry
+				// leaving the highlight where it is; the drag continues the
+				// toggling over the entries it passes
+				right_drag_selecting = true;
+				drag_toggled_idx = file_idx;
+				toggle_entry_selection (file_idx);
+			}
+			else if (is_double_click)
+			{
+				// The double click acts like the Enter key on the entry: a
+				// directory is entered, a regular file opens in the shell
+				if ((*sorted_lst)[file_idx].dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+				{
+					enter_entry_directory (file_idx);
+				}
+				else
+				{
+					shell_open_entry (file_idx);
+				}
+			}
+			else
+			{
+				*idx = file_idx;
+			}
 		}
 	}
 
@@ -2303,6 +2443,92 @@ bool FileList::handle_click (::Wenv::Display::Rect client_area, ::Wenv::Display:
 	redraw_all (path);
 
 	return true;
+}
+
+bool FileList::handle_mouse_drag (::Wenv::Display::Rect client_area, ::Wenv::Display::Pos position, int modifiers)
+{
+	// Only the selection drag started by the own right click is answered
+	if (!(modifiers & MOUSE_RIGHT_BUTTON) || !right_drag_selecting || current_display == nullptr)
+	{
+		return false;
+	}
+
+	// The drag outside of the entry rows of the panel toggles nothing
+	if (position.x < 0 || position.x >= client_area.width ||
+		position.y < 1 || position.y - 1 >= client_area.height - 1)
+	{
+		return false;
+	}
+
+	// The visible slice of the sorted list: the left panel starts at
+	// list_offset, the right panel one list_size further down
+	auto list_size = client_area.height - 1;
+	auto p_begin = *get_list_offset ();
+	if (name[0] == L'2')
+	{
+		p_begin += list_size;
+	}
+
+	auto file_idx = p_begin + position.y - 1;
+
+	// The entry is toggled once per visit: moving the mouse within one
+	// entry toggles nothing until the drag has left it for another one
+	if (file_idx == drag_toggled_idx || file_idx >= (int) get_sorted_file_list ()->size ())
+	{
+		return false;
+	}
+
+	drag_toggled_idx = file_idx;
+	toggle_entry_selection (file_idx);
+
+	// The highlight does not follow the drag
+	redraw_all (*get_focused_path ());
+
+	return true;
+}
+
+bool FileList::handle_mouse_wheel (::Wenv::Display::Rect client_area, ::Wenv::Display::Pos position, int direction, int modifiers)
+{
+	(void) client_area;
+	(void) position;
+	(void) modifiers;
+
+	// The wheel rolls the highlight of the panel under the mouse; a panel
+	// without the keyboard focus has no highlight to roll
+	if (current_display == nullptr || current_display->focused_context != current_context)
+	{
+		return false;
+	}
+
+	auto lst = get_sorted_file_list ();
+
+	if (lst->empty ())
+	{
+		return false;
+	}
+
+	// The wheel steps the highlight like the arrow keys do
+	auto idx = get_selected_file_idx (current_context, *get_pwd ());
+	*idx = std::clamp (*idx + direction, 0, (int) lst->size () - 1);
+
+	redraw_all (*get_focused_path ());
+
+	return true;
+}
+
+bool FileList::handle_keyup (unsigned int key, int modifiers)
+{
+	(void) modifiers;
+
+	// The right-button selection drag ends here; the event is consumed only
+	// when this panel was the one dragging
+	if (key == VK_RBUTTON && right_drag_selecting)
+	{
+		right_drag_selecting = false;
+		return true;
+	}
+
+	return false;
 }
 
 bool FileList::handle_keydown (unsigned int key, int modifiers)
@@ -2343,77 +2569,21 @@ bool FileList::handle_keydown (unsigned int key, int modifiers)
 	{
 		if ((*lst)[*idx].dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
 		{
-			// change current directory
-			auto next = std::wstring { (*lst)[*idx].cFileName };
-
-			if (next == L"..")
-			{
-				// Forget the selected file of the directory we are leaving,
-				// so when we come back we start from zero
-				current_context->erase ("selected-file-idx " + maxy::strings::wchartoutf8 (*pwd));
-
-				// go up
-				*pwd += L"\\..";
-				wchar_t buf[2000];
-				PathCanonicalize (buf, pwd->c_str ());
-				*pwd = buf;
-			}
-			else
-			{
-				// go down
-				if (pwd->back () != L'\\')
-				{
-					*pwd += L"\\";
-				}
-				*pwd += next;
-
-			}
-			current_context->erase ("list");
-			current_context->erase ("sorted-list");
-
-			// The selection belongs to the directory being left
-			current_context->erase ("selected-files");
-			current_context->erase ("selected-stats");
+			// A directory is entered: the panel moves there
+			enter_entry_directory (*idx);
 		}
 		else
 		{
-			return false;
+			// A regular file is opened the way the Windows shell opens it:
+			// an executable runs, a document or an image opens in the
+			// application registered for its type
+			shell_open_entry (*idx);
 		}
 	}
 	else if (key == VK_INSERT)
 	{
-		// Toggle the selection of the highlighted entry; the parent
-		// directory cannot be selected
-		if (*idx >= 0 && *idx < (int) lst->size ())
-		{
-			auto entry_name = std::wstring { (*lst)[*idx].cFileName };
-
-			if (entry_name != L"..")
-			{
-				auto selected = get_selected_files ();
-				auto &fd = (*lst)[*idx];
-				auto size = ((unsigned long long) fd.nFileSizeHigh << 32) | fd.nFileSizeLow;
-				auto is_dir = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
-
-				auto full_name = make_full_path (*pwd, entry_name);
-				auto pos = std::find (selected->begin (), selected->end (), full_name);
-
-				if (pos != selected->end ())
-				{
-					// The entry leaves the selection along with its share
-					// of the totals
-					selected->erase (pos);
-					apply_stats (current_context, is_dir, size, false);
-				}
-				else
-				{
-					// The entry joins the selection along with its share
-					// of the totals
-					selected->push_back (full_name);
-					apply_stats (current_context, is_dir, size, true);
-				}
-			}
-		}
+		// Toggle the selection of the highlighted entry
+		toggle_entry_selection (*idx);
 
 		// Step to the next entry, so the repeated presses select the
 		// sequential files

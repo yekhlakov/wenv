@@ -427,68 +427,30 @@ void ModalEncodingList::apply_change (const ModalEncodingEntry &entry)
 	editor_change_encoding (display, entry.code_page);
 }
 
-bool ModalEncodingList::handle_keydown (unsigned int key, int modifiers)
+// Move the selected entry by the given number of entries (clamped to the
+// list ends), keep the selection in view and redraw
+bool ModalEncodingList::move_selected (int delta)
 {
-	(void) modifiers;
-
 	if (current_display == nullptr || current_context == nullptr)
 	{
 		return false;
 	}
 
 	auto entries = shown_entries ();
+	auto count = (int) entries.size ();
 
-	if (entries.empty ())
+	if (count < 1)
 	{
 		return false;
 	}
 
 	auto selected = get_selected ();
 	auto offset = get_offset ();
-	auto count = (int) entries.size ();
 	auto visible = max (1, own_area.height);
 
-	if (key == VK_ESCAPE)
-	{
-		current_display->close_modal ();
-		return true;
-	}
+	*selected = std::clamp (*selected + delta, 0, count - 1);
 
-	if (key == VK_UP)
-	{
-		*selected = max (0, *selected - 1);
-	}
-	else if (key == VK_DOWN)
-	{
-		*selected = min (count - 1, *selected + 1);
-	}
-	else if (key == VK_PRIOR)
-	{
-		*selected = max (0, *selected - visible);
-	}
-	else if (key == VK_NEXT)
-	{
-		*selected = min (count - 1, *selected + visible);
-	}
-	else if (key == VK_HOME)
-	{
-		*selected = 0;
-	}
-	else if (key == VK_END)
-	{
-		*selected = count - 1;
-	}
-	else if (key == VK_RETURN)
-	{
-		apply (entries[(size_t) *selected]);
-		return true;
-	}
-	else
-	{
-		return false;
-	}
-
-	// The keyboard selection is always kept in view
+	// The selection is always kept in view
 	if (*selected < *offset)
 	{
 		*offset = *selected;
@@ -505,9 +467,87 @@ bool ModalEncodingList::handle_keydown (unsigned int key, int modifiers)
 	return true;
 }
 
-bool ModalEncodingList::handle_click (::Wenv::Display::Rect client_area, ::Wenv::Display::Pos position, int modifiers)
+bool ModalEncodingList::handle_keydown (unsigned int key, int modifiers)
 {
 	(void) modifiers;
+
+	if (current_display == nullptr || current_context == nullptr)
+	{
+		return false;
+	}
+
+	auto entries = shown_entries ();
+
+	if (entries.empty ())
+	{
+		return false;
+	}
+
+	if (key == VK_ESCAPE)
+	{
+		current_display->close_modal ();
+		return true;
+	}
+
+	// The movement keys roll the selection the way the mouse wheel does
+	auto visible = max (1, own_area.height);
+
+	if (key == VK_UP)
+	{
+		return move_selected (-1);
+	}
+
+	if (key == VK_DOWN)
+	{
+		return move_selected (1);
+	}
+
+	if (key == VK_PRIOR)
+	{
+		return move_selected (-visible);
+	}
+
+	if (key == VK_NEXT)
+	{
+		return move_selected (visible);
+	}
+
+	if (key == VK_HOME)
+	{
+		return move_selected (-(int) entries.size ());
+	}
+
+	if (key == VK_END)
+	{
+		return move_selected ((int) entries.size ());
+	}
+
+	if (key == VK_RETURN)
+	{
+		apply (entries[(size_t) *get_selected ()]);
+		return true;
+	}
+
+	return false;
+}
+
+bool ModalEncodingList::handle_mouse_wheel (::Wenv::Display::Rect client_area, ::Wenv::Display::Pos position, int direction, int modifiers)
+{
+	(void) client_area;
+	(void) position;
+	(void) modifiers;
+
+	// The wheel rolls the selection the way the arrow keys move it
+	return move_selected (direction);
+}
+
+bool ModalEncodingList::handle_click (::Wenv::Display::Rect client_area, ::Wenv::Display::Pos position, int modifiers)
+{
+	// Only the plain left-button clicks choose the encoding
+	if (modifiers & (MOUSE_RIGHT_BUTTON | MOUSE_DOUBLE_CLICK))
+	{
+		return false;
+	}
 
 	if (current_display == nullptr || current_context == nullptr || client_area.width < 1 || client_area.height < 1)
 	{

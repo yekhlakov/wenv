@@ -80,34 +80,36 @@ Display::App_hit Display::find_app_at (::Wenv::Layout::Grid &grid, const std::st
 	return {};
 }
 
-// Handle a mouse click at the given character coordinates. When a modal is
-// visible only the apps of the modal are examined, otherwise the apps of the
-// current layout; a click on a border is ignored. Returns true when an app
-// handled the click (the caller invalidates the modified characters)
-bool Display::handle_mouse_click (int x, int y, int modifiers)
+// The app (and its client area) under the given character coordinates. While
+// a modal is visible only the apps of the modal are examined, otherwise the
+// apps of the current layout; a point on a border hits no app
+Display::App_hit Display::find_hit_app (int x, int y)
 {
-	App_hit hit;
-
 	if (current_modal != nullptr)
 	{
-		// While a modal is visible only its apps react to the click, mirroring
-		// the way keypresses are routed; a click outside the modal is ignored
 		if (current_modal->grid == nullptr)
 		{
-			return false;
+			return {};
 		}
 
-		hit = find_app_at (*current_modal->grid, "modal", x, y, get_context ("modal"));
+		return find_app_at (*current_modal->grid, "modal", x, y, get_context ("modal"));
 	}
-	else
+
+	if (grid == nullptr)
 	{
-		if (grid == nullptr)
-		{
-			return false;
-		}
-
-		hit = find_app_at (*grid, "root", x, y);
+		return {};
 	}
+
+	return find_app_at (*grid, "root", x, y);
+}
+
+// Handle a mouse click at the given character coordinates. The click goes to
+// the app under the mouse (a modal one when a modal is visible). Returns true
+// when an app handled the click (the caller invalidates the modified
+// characters)
+bool Display::handle_mouse_click (int x, int y, int modifiers)
+{
+	auto hit = find_hit_app (x, y);
 
 	if (!hit)
 	{
@@ -125,12 +127,13 @@ bool Display::handle_mouse_click (int x, int y, int modifiers)
 	return handled;
 }
 
-// Handle a mouse move with the left button down (a drag): the event goes to
-// the focused app of the current layout, the app that could have started
+// Handle a mouse move with a mouse button held down (a drag): the event goes
+// to the focused app of the current layout, the app that could have started
 // the drag with the button press; the app ignores the moves unless a drag
-// of its own is in progress. While a modal is visible the drags do not
-// reach the apps underneath. Returns true when an app handled the drag (the
-// caller invalidates the modified characters)
+// of its own is in progress; the modifiers tell which button is held down.
+// While a modal is visible the drags do not reach the apps underneath.
+// Returns true when an app handled the drag (the caller invalidates the
+// modified characters)
 bool Display::handle_mouse_move (int x, int y, int modifiers)
 {
 	if (current_modal != nullptr || focused_context == nullptr)
@@ -152,6 +155,25 @@ bool Display::handle_mouse_move (int x, int y, int modifiers)
 	Pos position { x - area.x, y - area.y };
 
 	return focused_app->with_context (focused_context)->handle_mouse_drag (area, position, modifiers);
+}
+
+// Handle a mouse wheel roll at the given character coordinates: like a
+// click, the event goes to the app under the mouse (a modal one when a
+// modal is visible). Returns true when an app handled the wheel (the caller
+// invalidates the modified characters)
+bool Display::handle_mouse_wheel (int x, int y, int direction, int modifiers)
+{
+	auto hit = find_hit_app (x, y);
+
+	if (!hit)
+	{
+		return false;
+	}
+
+	// The position of the wheel within the app's client area
+	Pos position { x - hit.client_area.x, y - hit.client_area.y };
+
+	return hit.app->with_context (hit.context)->handle_mouse_wheel (hit.client_area, position, direction, modifiers);
 }
 
 } // namespace Wenv::Display

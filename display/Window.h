@@ -97,7 +97,8 @@ struct Window {
     // when the key releases are lost to the window that took the focus)
     void handle_killfocus ();
     void handle_mousemove (WPARAM wParam, LPARAM lParam);
-    void handle_mouse_click (WPARAM wParam, LPARAM lParam);
+    void handle_mouse_click (WPARAM wParam, LPARAM lParam, bool right_button, bool double_click);
+    void handle_mouse_wheel (WPARAM wParam, LPARAM lParam);
 
     // The current modifier state: 1 = Ctrl, 2 = Shift, 4 = Alt
     int current_mods () const;

@@ -169,6 +169,12 @@ void ModalButtons::activate (int index)
 
 bool ModalButtons::handle_click (::Wenv::Display::Rect client_area, ::Wenv::Display::Pos position, int modifiers)
 {
+	// Only the plain left-button clicks press the buttons
+	if (modifiers & (MOUSE_RIGHT_BUTTON | MOUSE_DOUBLE_CLICK))
+	{
+		return false;
+	}
+
 	if (current_display == nullptr || current_context == nullptr || client_area.width < 1)
 	{
 		return false;

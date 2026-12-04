@@ -108,16 +108,28 @@ struct Display
 		explicit operator bool () const { return app != nullptr; }
 	};
 
-	// Handle a mouse click at the given character coordinates. When a modal is
-	// visible only the apps of the modal are examined, otherwise the apps of the
-	// current layout; a click on a border is ignored. Returns true when an app
-	// handled the click (the caller invalidates the modified characters)
+	// Handle a mouse click at the given character coordinates. Returns true
+	// when an app handled the click (the caller invalidates the modified
+	// characters)
 	bool handle_mouse_click (int x, int y, int modifiers);
 
-	// Handle a mouse move with the left button down (a drag): the event
-	// goes to the focused app, which ignores it unless a drag of its own is
-	// in progress. Returns true when an app handled the drag
+	// Handle a mouse move with a mouse button down (a drag): the event goes
+	// to the focused app, which ignores it unless a drag of its own is in
+	// progress; the modifiers tell which button is held down. Returns true
+	// when an app handled the drag
 	bool handle_mouse_move (int x, int y, int modifiers);
+
+	// Handle a mouse wheel roll at the given character coordinates. Like a
+	// click, the event goes to the app under the mouse; the direction is -1
+	// for a notch up and 1 for a notch down. Returns true when an app
+	// handled the wheel (the caller invalidates the modified characters)
+	bool handle_mouse_wheel (int x, int y, int direction, int modifiers);
+
+	// The app (and its client area) under the given character coordinates:
+	// a modal app when a modal is visible, an app of the current layout
+	// otherwise. Empty when the point hits no app (a border or the space
+	// between blocks)
+	App_hit find_hit_app (int x, int y);
 
 	// Find the app (and its client area) the given point falls into within the
 	// given grid, recursing into nested grids. Empty when the point hits no app

@@ -87,7 +87,7 @@ Window::Window(HINSTANCE hInstance, std::wstring title, std::wstring className):
 
     WNDCLASSEXW wcex;
     wcex.cbSize = sizeof(WNDCLASSEX);
-    wcex.style = CS_HREDRAW | CS_VREDRAW;
+    wcex.style = CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS;
     wcex.lpfnWndProc = Window::WndProc;
     wcex.cbClsExtra = 0;
     wcex.cbWndExtra = 0;
@@ -362,10 +362,13 @@ LRESULT CALLBACK Window::WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM 
         break;
 
     case WM_LBUTTONDOWN:
-        pWindow->handle_mouse_click (wParam, lParam);
+        pWindow->handle_mouse_click (wParam, lParam, false, false);
+        break;
+    case WM_LBUTTONDBLCLK:
+        pWindow->handle_mouse_click (wParam, lParam, false, true);
         break;
     case WM_RBUTTONDOWN:
-        pWindow->handle_keydown (VK_RBUTTON, 0);
+        pWindow->handle_mouse_click (wParam, lParam, true, false);
         break;
     case WM_MBUTTONDOWN:
         pWindow->handle_keydown (VK_MBUTTON, 0);
@@ -381,6 +384,9 @@ LRESULT CALLBACK Window::WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM 
         break;
     case WM_MOUSEMOVE:
         pWindow->handle_mousemove (wParam, lParam);
+        break;
+    case WM_MOUSEWHEEL:
+        pWindow->handle_mouse_wheel (wParam, lParam);
         break;
 
     default:
