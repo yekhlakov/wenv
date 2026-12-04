@@ -26,6 +26,15 @@ void editor_exit (::Wenv::Display::Display *display, ::Wenv::Context *context);
 // nothing outside the editing mode
 void editor_save (::Wenv::Display::Display *display, ::Wenv::Context *context);
 
+// Reinterpret the current file content in the given code page without saving
+// it; the file editor of the display is used, nothing happens without one
+void editor_switch_encoding (::Wenv::Display::Display *display, int code_page);
+
+// Change the encoding of the current file content, losing the characters the
+// selected code page cannot represent; the file is not saved, but the change
+// counts as an unsaved edit. Only the editing mode can change the encoding
+void editor_change_encoding (::Wenv::Display::Display *display, int code_page);
+
 // The kind of the undo operation: removing a text range (reverting an
 // insertion), inserting text back (reverting a removal) or putting the
 // original text back in place of the inserted one (reverting a replacement)
@@ -93,6 +102,14 @@ class FileEditor : public App
 	// The full path of the currently edited file; empty when no file is
 	// being edited (no target or working directory set)
 	std::wstring get_full_path ();
+
+	// Remember the current encoding of the file in the persistent context, so
+	// reopening the file uses it. Only called once the encoding is on disk
+	void store_encoding ();
+
+	// Keep the cursor and the viewport within the content after its encoding
+	// has been changed, and snap the cursor to a character boundary
+	void clamp_positions_after_encoding_change ();
 
 	int * get_file_top_line (const std::wstring &full_path);
 	int * get_file_left_column (const std::wstring &full_path);
@@ -174,6 +191,15 @@ protected:
 	// anymore; a freshly opened file starts unedited
 	int saved_undo_stack_size = 0;
 
+	// True when the content was transcoded by the change encoding command.
+	// Its undo stack is empty, so discarding reloads the file from disk
+	bool encoding_changed = false;
+
+	// The code page the current text was decoded with before the first change
+	// encoding of the session, used to decode the disk bytes when the change
+	// is discarded
+	int encoding_before_change = 65001;
+
 	// Record the undo operation of a single edit, keeping the saved state
 	// marker up to date
 	void record_undo (UndoOperation op);
@@ -231,8 +257,9 @@ public:
 	FileEditor (const std::wstring &n) : App { n } {}
 
 	// Drop the undo operations of the editing session, which also resets
-	// the saved state marker: a fresh session starts over an unedited file
-	void clear_undo () { undo_stack.clear (); saved_undo_stack_size = 0; update_pending_changes (); }
+	// the saved state marker and the encoding change flag: a fresh session
+	// starts over an unedited file
+	void clear_undo () { undo_stack.clear (); saved_undo_stack_size = 0; encoding_changed = false; update_pending_changes (); }
 
 	// Forget the selection: used when a new file is opened and when the
 	// current one is closed
@@ -246,6 +273,15 @@ public:
 	// so the session continues, and the file counts as edited again as
 	// soon as anything is edited or undone
 	void save_changes ();
+
+	// Reinterpret the file content in the given code page without writing it;
+	// unsaved edits are first encoded back in the previous encoding
+	void switch_encoding (int code_page);
+
+	// Change the encoding of the file content without writing it: the text is
+	// converted to the selected encoding and back, losing unrepresentable
+	// characters. The undo stack is cleared and the file counts as changed
+	void change_encoding (int code_page);
 
 	// Show the unsaved changes guard modal that proceeds with the given
 	// action ("exit" or "view") when the changes are saved or discarded

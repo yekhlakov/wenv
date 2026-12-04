@@ -21,6 +21,7 @@
 #include "../apps/Modal/ModalTextInput.h"
 #include "../apps/Modal/ModalButtons.h"
 #include "../apps/Modal/ModalDriveButtons.h"
+#include "../apps/Modal/ModalEncodingList.h"
 
 namespace Wenv::Display
 {
@@ -74,10 +75,12 @@ std::vector<::Wenv::Apps::FuncMenuCommand> * make_func_menu_default_commands ()
 // command saves the file in the editing mode only, the F3 "TabSz" command
 // cycles the tab width of the editor, the F6 command toggles the editing mode
 // (the editor keeps its title and the F2 visibility up to date as its mode
-// changes) and the F10 "Exit" command closes the editor display (asking what
+// changes), the F8 "Encod" command shows the modal selecting the file
+// encoding and the F10 "Exit" command closes the editor display (asking what
 // to do with the unsaved changes first). The func menu redraws the apps of
 // the context after a command has run, so the mode change shows up in the
-// editor and its status bar
+// editor and its status bar. The alt list holds the destructive Alt+F8
+// "ChgEnc" command of the editing mode
 std::vector<::Wenv::Apps::FuncMenuCommand> * make_func_menu_file_editor_commands ()
 {
 	auto commands = make_func_menu_default_commands ();
@@ -109,12 +112,41 @@ std::vector<::Wenv::Apps::FuncMenuCommand> * make_func_menu_file_editor_commands
 		}
 	};
 
+	(*commands)[7] = {
+		L"Encod",
+
+		[] (::Wenv::Display::Display *display, ::Wenv::Context *context)
+		{
+			::Wenv::Apps::show_encoding_modal (display, context);
+		}
+	};
+
 	(*commands)[9] = {
 		L"Exit",
 
 		[] (::Wenv::Display::Display *display, ::Wenv::Context *context)
 		{
 			::Wenv::Apps::editor_exit (display, context);
+		}
+	};
+
+	return commands;
+}
+
+// Build the alt func menu command list of the file editor: Alt+F8 changes
+// the encoding of the text, which loses the characters the selected code page
+// cannot represent. The modal is only shown in the editing mode, since the
+// change is an edit operation
+std::vector<::Wenv::Apps::FuncMenuCommand> * make_func_menu_file_editor_alt_commands ()
+{
+	auto commands = new std::vector<::Wenv::Apps::FuncMenuCommand> (12);
+
+	(*commands)[7] = {
+		L"ChgEnc",
+
+		[] (::Wenv::Display::Display *display, ::Wenv::Context *context)
+		{
+			::Wenv::Apps::show_change_encoding_modal (display, context);
 		}
 	};
 
@@ -477,6 +509,7 @@ void Window::initialize ()
 	// editing mode, F3 cycles the tab width, F6 toggles the editing mode,
 	// F10 exits the display
 	grid->context->set ("func_menu.default", make_func_menu_file_editor_commands ());
+	grid->context->set ("func_menu.alt", make_func_menu_file_editor_alt_commands ());
 
         d->grid = grid;
 
@@ -489,6 +522,29 @@ void Window::initialize ()
         auto modal_buttons = d->add_app (new ::Wenv::Apps::ModalButtons { L"modal-buttons" });
 
         d->add_modal ("guard", new ::Wenv::Display::Modal { modal_title, modal_text, modal_buttons });
+
+        // The encoding modal: its middle block is the scrollable encoding
+        // list, the title and the cancel button are the shared editor ones
+        auto modal_encoding_list = d->add_app (new ::Wenv::Apps::ModalEncodingList { L"modal-encoding-list" });
+        d->add_modal ("encoding", new ::Wenv::Display::Modal { modal_title, modal_encoding_list, modal_buttons });
+
+        // The destructive change encoding modal: the same kind of list in the
+        // warning color, drawing its own app instance so the mode of one
+        // modal never affects the other
+        auto modal_change_encoding_list = d->add_app (new ::Wenv::Apps::ModalEncodingList { L"modal-change-encoding-list" });
+        d->add_modal
+        (
+            "change-encoding",
+            new ::Wenv::Display::Modal
+            {
+                modal_title,
+                modal_change_encoding_list,
+                modal_buttons,
+                ::Wenv::Display::Palette::Warning_element_color,
+                ::Wenv::Display::Palette::Warning_element_color,
+                ::Wenv::Display::Palette::Warning_element_color
+            }
+        );
 
         add_display ("file-editor", d);
     }

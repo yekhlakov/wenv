@@ -203,6 +203,30 @@ void editor_save (::Wenv::Display::Display *display, ::Wenv::Context *context)
 	}
 }
 
+// The F8 command of the editor: reinterpret the file content in the selected
+// encoding without touching the file on disk
+void editor_switch_encoding (::Wenv::Display::Display *display, int code_page)
+{
+	auto editor = get_editor_app (display);
+
+	if (editor != nullptr)
+	{
+		editor->switch_encoding (code_page);
+	}
+}
+
+// The Alt+F8 command of the editor: change the encoding of the content,
+// losing the characters the selected encoding cannot represent
+void editor_change_encoding (::Wenv::Display::Display *display, int code_page)
+{
+	auto editor = get_editor_app (display);
+
+	if (editor != nullptr)
+	{
+		editor->change_encoding (code_page);
+	}
+}
+
 // The lexicographic order of the (line, pos) positions of the file
 static bool pos_less (int line_a, int pos_a, int line_b, int pos_b)
 {
@@ -375,14 +399,22 @@ void FileEditor::redraw (const std::string &path)
 	auto cursor_pos = get_file_cursor_pos (full_path);
 
 	// The func menu commands follow the editing mode: the F2 "Save" command
-	// is shown only while editing (a viewed file has nothing to save), and
-	// the F6 command offers the mode it would switch to
+	// is shown only while editing (a viewed file has nothing to save), the
+	// F6 command offers the mode it would switch to and the destructive
+	// Alt+F8 "ChgEnc" command exists only in the editing mode
 	auto commands = current_context->get<std::vector<FuncMenuCommand>> ("func_menu.default");
 
 	if (commands != nullptr)
 	{
 		(*commands)[1].name = *is_editing ? L"Save" : L"";
 		(*commands)[5].name = *is_editing ? L"View" : L"Edit";
+	}
+
+	auto alt_commands = current_context->get<std::vector<FuncMenuCommand>> ("func_menu.alt");
+
+	if (alt_commands != nullptr && alt_commands->size () > 7)
+	{
+		(*alt_commands)[7].name = *is_editing ? L"ChgEnc" : L"";
 	}
 
 	// The display position of the cursor within its line. The cursor is kept
@@ -2280,6 +2312,54 @@ bool FileEditor::undo_last (int *cursor_line, int *cursor_pos)
 
 void FileEditor::discard_changes ()
 {
+	auto file = get_file ();
+	auto full_path = get_full_path ();
+
+	// A change encoding operation cannot be undone; the original content is
+	// on disk in the encoding it had before the change
+	if (encoding_changed && file != nullptr && !full_path.empty ())
+	{
+		// Restore by reinterpreting the on-disk bytes in the original encoding
+		if (!file->reinterpret_encoding (encoding_before_change, false))
+		{
+			return;
+		}
+
+		clear_undo ();
+
+		// The encoding of the file on disk did not change, so the stored one
+		// must be the original as well
+		auto persistent = current_display != nullptr ? current_display->get_persistent_context () : nullptr;
+
+		if (persistent != nullptr)
+		{
+			auto key = std::string { "encoding:" } + maxy::strings::wchartoutf8 (full_path);
+			auto stored = persistent->get<int> (key, [this] () { return new int { encoding_before_change }; });
+			*stored = encoding_before_change;
+		}
+
+		// Reset the view to the start
+		if (current_display != nullptr && current_display->get_persistent_context () != nullptr)
+		{
+			auto top = get_file_top_line (full_path);
+			auto left = get_file_left_column (full_path);
+			auto cursor_line = get_file_cursor_line (full_path);
+			auto cursor_pos = get_file_cursor_pos (full_path);
+
+			*top = 0;
+			*left = 0;
+			*cursor_line = 0;
+			*cursor_pos = 0;
+		}
+
+		clear_selection ();
+
+		auto path = get_focused_path ();
+		redraw_all (path != nullptr ? *path : std::string {});
+
+		return;
+	}
+
 	// The undo operations move the cursor as they are applied, which must
 	// not affect the actual cursor of the session
 	int unused_line = 0;
@@ -2434,18 +2514,190 @@ void FileEditor::save_changes ()
 {
 	auto file = get_file ();
 
-	if (file != nullptr)
+	if (file != nullptr && file->save ())
 	{
-		// The lines are written with their own newlines, so the lines
-		// created during the editing are saved with the actual newline of
-		// the file while the pre-existing ones keep theirs
-		file->save ();
+		// The file on disk now uses the current encoding, so it may be
+		// remembered for the next opening
+		store_encoding ();
+
+		encoding_changed = false;
+		encoding_before_change = file->get_code_page ();
 
 		// The saved content matches the current undo stack state: any
 		// further edit or undo application makes the file edited again
 		saved_undo_stack_size = (int) undo_stack.size ();
 		update_pending_changes ();
 	}
+}
+
+void FileEditor::switch_encoding (int code_page)
+{
+	if (current_context == nullptr || current_display == nullptr)
+	{
+		return;
+	}
+
+	auto file = get_file ();
+
+	if (file == nullptr)
+	{
+		return;
+	}
+
+	auto current_code_page = file->get_code_page ();
+
+	// The single Ucs-16 entry stands for both byte orders, so selecting it on
+	// a big-endian file must not convert the content
+	if (current_code_page == code_page || (code_page == 1200 && current_code_page == 1201))
+	{
+		return;
+	}
+
+	auto pending = get_pending_changes ();
+	auto has_changes = pending != nullptr && *pending;
+
+	// The unsaved edits are encoded back in the previous encoding first;
+	// without them the original bytes are read from the file again
+	if (!file->reinterpret_encoding (code_page, has_changes))
+	{
+		return;
+	}
+
+	auto full_path = get_full_path ();
+
+	// The selected encoding is remembered per file, so reopening the file
+	// uses it again
+	store_encoding ();
+
+	// The undo operations describe the content in the previous encoding, so
+	// they cannot be applied to the reinterpreted text. Unsaved changes stay
+	// pending until the file is saved in the selected encoding.
+	undo_stack.clear ();
+	saved_undo_stack_size = has_changes ? -1 : 0;
+	update_pending_changes ();
+
+	// The selection positions are in the previous byte coordinates
+	clear_selection ();
+	clamp_positions_after_encoding_change ();
+
+	auto path = get_focused_path ();
+
+	redraw_all (path != nullptr ? *path : std::string {});
+}
+
+void FileEditor::change_encoding (int code_page)
+{
+	if (current_context == nullptr || current_display == nullptr || !*get_is_editing ())
+	{
+		return;
+	}
+
+	auto file = get_file ();
+
+	if (file == nullptr || file->get_code_page () == code_page)
+	{
+		return;
+	}
+
+	// The change encoding operation cannot be undone, so it keeps the code
+	// page the file on disk uses for the case the changes are discarded
+	if (!encoding_changed)
+	{
+		encoding_before_change = file->get_code_page ();
+	}
+
+	if (!file->change_encoding (code_page))
+	{
+		return;
+	}
+
+	// The undo operations describe the text before the conversion and cannot
+	// be applied to the transcoded text, so they are dropped. The conversion
+	// itself is an edit that cannot be undone either: the saved marker is set
+	// to an unreachable value, which keeps the file marked as changed
+	undo_stack.clear ();
+	saved_undo_stack_size = -1;
+	encoding_changed = true;
+	update_pending_changes ();
+
+	// The selection positions are in the old byte coordinates
+	clear_selection ();
+	clamp_positions_after_encoding_change ();
+
+	// The encoding is not stored yet: if the file is closed without saving,
+	// the encoding on disk stays the original one
+	auto path = get_focused_path ();
+
+	redraw_all (path != nullptr ? *path : std::string {});
+}
+
+void FileEditor::store_encoding ()
+{
+	auto file = get_file ();
+	auto full_path = get_full_path ();
+
+	if (file == nullptr || full_path.empty () || current_display == nullptr)
+	{
+		return;
+	}
+
+	auto persistent = current_display->get_persistent_context ();
+
+	if (persistent == nullptr)
+	{
+		return;
+	}
+
+	auto key = std::string { "encoding:" } + maxy::strings::wchartoutf8 (full_path);
+	auto stored = persistent->get<int> (key, [file] () { return new int { file->get_code_page () }; });
+
+	*stored = file->get_code_page ();
+}
+
+void FileEditor::clamp_positions_after_encoding_change ()
+{
+	auto file = get_file ();
+	auto full_path = get_full_path ();
+
+	if (file == nullptr || full_path.empty () || current_display == nullptr
+		|| current_display->get_persistent_context () == nullptr)
+	{
+		return;
+	}
+
+	auto line_count = file->get_line_count ();
+	auto top = get_file_top_line (full_path);
+	auto left = get_file_left_column (full_path);
+	auto cursor_line = get_file_cursor_line (full_path);
+	auto cursor_pos = get_file_cursor_pos (full_path);
+
+	if (line_count > 0)
+	{
+		*cursor_line = min (max (*cursor_line, 0), line_count - 1);
+		*cursor_pos = min (max (*cursor_pos, 0), file_line_length (file, *cursor_line));
+		*top = min (max (*top, 0), line_count - 1);
+
+		// The byte position came from the previous encoding: it must not
+		// land in the middle of a character of the reinterpreted line
+		auto it = file->lines.begin ();
+		std::advance (it, *cursor_line);
+
+		auto &raw = it->raw_data;
+
+		while (*cursor_pos > 0 && *cursor_pos < (int) raw.size ()
+			&& ((unsigned char) raw[*cursor_pos] & 0xC0) == 0x80)
+		{
+			(*cursor_pos)--;
+		}
+	}
+	else
+	{
+		*cursor_line = 0;
+		*cursor_pos = 0;
+		*top = 0;
+	}
+
+	*left = max (*left, 0);
 }
 
 void FileEditor::show_guard_modal (const std::string &action)

@@ -184,6 +184,14 @@ static std::string encode_multibyte (const std::wstring &wide, UINT code_page)
 	return bytes;
 }
 
+// Whether the value can be used as a file encoding: UTF-8, either UTF-16
+// byte order, binary, or a code page installed in Windows
+static bool is_supported_code_page (int code_page)
+{
+	return code_page == 65001 || code_page == 1200 || code_page == 1201 || code_page == -1
+		|| (code_page > 0 && IsValidCodePage ((UINT) code_page) != FALSE);
+}
+
 // On Windows a wchar_t is one UTF-16 code unit, so UTF-16 needs no Win32
 // conversion: the code units are copied, swapping the bytes of the big endian
 // flavor
@@ -476,21 +484,39 @@ File::File (const std::wstring &file_path, ::Wenv::Context *persistent_context)
 	raw.resize (actually_read);
 
 	// The encoding found on disk is remembered per file; a stored choice
-	// takes precedence, so the file keeps its encoding between sessions
+	// takes precedence, so the file keeps its encoding between sessions. The
+	// old values 0, 1 and 2 keep their original meaning; the newer values are
+	// code pages (65001 for UTF-8, 1200/1201 for UTF-16, -1 for binary)
 	encoding = detect_encoding (raw, utf16_be);
-
 	if (persistent_context != nullptr)
 	{
 		auto key = std::string { "encoding:" } + maxy::strings::wchartoutf8 (path);
-		auto stored = persistent_context->get<int> (key, [this] () { return new int { (int) encoding }; });
+		auto stored = persistent_context->get<int> (key, [this] () { return new int { get_code_page () }; });
 
-		*stored = std::clamp (*stored, 0, 2);
-		encoding = (FileEncoding) *stored;
+		if (*stored == 0)
+		{
+			encoding = FileEncoding::utf8;
+		}
+		else if (*stored == 1)
+		{
+			// The byte order detected from the BOM is kept for the old value
+			encoding = FileEncoding::utf16;
+		}
+		else if (*stored == 2)
+		{
+			encoding = FileEncoding::binary;
+		}
+		else if (!set_encoding_value (*stored))
+		{
+			// A damaged value falls back to the encoding found on disk
+			*stored = get_code_page ();
+		}
 	}
 
-	// Strip the BOM of the source file, if any. A binary file keeps all its
-	// bytes, including a BOM-looking beginning
-	if (encoding != FileEncoding::binary)
+	// Strip the BOM of the source encoding, if any. A binary file keeps all
+	// its bytes, including a BOM-looking beginning; a code page file keeps
+	// the beginning as data too, since those bytes are characters in it
+	if (encoding == FileEncoding::utf8)
 	{
 		if (raw.size () >= 3
 			&& (unsigned char) raw[0] == 0xEF
@@ -499,7 +525,10 @@ File::File (const std::wstring &file_path, ::Wenv::Context *persistent_context)
 		{
 			bom_offset = 3;
 		}
-		else if (raw.size () >= 2 && (unsigned char) raw[0] == 0xFF && (unsigned char) raw[1] == 0xFE)
+	}
+	else if (encoding == FileEncoding::utf16)
+	{
+		if (raw.size () >= 2 && (unsigned char) raw[0] == 0xFF && (unsigned char) raw[1] == 0xFE)
 		{
 			bom_offset = 2;
 			utf16_be = false;
@@ -509,11 +538,11 @@ File::File (const std::wstring &file_path, ::Wenv::Context *persistent_context)
 			bom_offset = 2;
 			utf16_be = true;
 		}
+	}
 
-		if (bom_offset > 0)
-		{
-			raw.erase (0, bom_offset);
-		}
+	if (bom_offset > 0)
+	{
+		raw.erase (0, bom_offset);
 	}
 
 	// The number of raw bytes consumed from the file for the loaded content
@@ -573,6 +602,15 @@ File::File (const std::wstring &file_path, ::Wenv::Context *persistent_context)
 	{
 		utf8 = encode_multibyte (utf16_to_wide (raw, utf16_be), CP_UTF8);
 	}
+	else if (encoding == FileEncoding::code_page)
+	{
+		auto wide = decode_multibyte (raw, (UINT) encoding_code_page);
+
+		// A code page that cannot decode the bytes leaves them as characters
+		utf8 = wide.empty () && !raw.empty ()
+			? binary_to_utf8 (raw)
+			: encode_multibyte (wide, CP_UTF8);
+	}
 	else
 	{
 		utf8 = binary_to_utf8 (raw);
@@ -597,6 +635,336 @@ File::~File ()
 	{
 		CloseHandle (handle);
 	}
+}
+
+int File::get_code_page () const
+{
+	if (encoding == FileEncoding::utf8)
+	{
+		return 65001;
+	}
+
+	if (encoding == FileEncoding::utf16)
+	{
+		return utf16_be ? 1201 : 1200;
+	}
+
+	if (encoding == FileEncoding::binary)
+	{
+		return -1;
+	}
+
+	return encoding_code_page;
+}
+
+bool File::set_encoding_value (int code_page)
+{
+	if (!is_supported_code_page (code_page))
+	{
+		return false;
+	}
+
+	if (code_page == 65001)
+	{
+		encoding = FileEncoding::utf8;
+		encoding_code_page = 0;
+		return true;
+	}
+
+	if (code_page == 1200 || code_page == 1201)
+	{
+		encoding = FileEncoding::utf16;
+		utf16_be = code_page == 1201;
+		encoding_code_page = 0;
+		return true;
+	}
+
+	if (code_page == -1)
+	{
+		encoding = FileEncoding::binary;
+		encoding_code_page = 0;
+		return true;
+	}
+
+	encoding = FileEncoding::code_page;
+	encoding_code_page = code_page;
+	return true;
+}
+
+std::string File::serialize_content () const
+{
+	// The lines are kept as UTF-8 by the editor; they are joined with their
+	// own newlines, so the pre-existing lines keep the newline they had
+	std::string utf8;
+
+	for (auto &l : lines)
+	{
+		utf8 += l.raw_data;
+		utf8 += l.newline;
+	}
+
+	if (encoding == FileEncoding::utf16)
+	{
+		auto wide = decode_multibyte (utf8, CP_UTF8);
+		auto content = utf16_be ? std::string { "\xFE\xFF" } : std::string { "\xFF\xFE" };
+		content += wide_to_utf16 (wide, utf16_be);
+		return content;
+	}
+
+	if (encoding == FileEncoding::binary)
+	{
+		return utf8_to_binary (utf8);
+	}
+
+	if (encoding == FileEncoding::code_page)
+	{
+		return encode_multibyte (decode_multibyte (utf8, CP_UTF8), (UINT) encoding_code_page);
+	}
+
+	auto content = utf8;
+
+	if (bom_offset > 0)
+	{
+		content = std::string { "\xEF\xBB\xBF" } + content;
+	}
+
+	return content;
+}
+
+bool File::change_encoding (int code_page)
+{
+	// Binary has no text form to convert to and is not offered as a change
+	// target; a code page Windows cannot use is refused before any state is
+	// touched
+	if (code_page == -1 || !is_supported_code_page (code_page))
+	{
+		return false;
+	}
+
+	// The BOM the UTF-8 content is saved with must not change because of the
+	// conversion itself
+	auto was_utf8 = encoding == FileEncoding::utf8;
+	auto old_bom_offset = bom_offset;
+
+	// The whole text must be present, since every line is transcoded below
+	load_all ();
+
+	for (auto &line : lines)
+	{
+		if (line.raw_data.empty ())
+		{
+			continue;
+		}
+
+		// The internal text is UTF-8: it is decoded to the wide form, encoded
+		// in the selected code page and decoded back. This is where the
+		// characters the code page cannot represent are lost
+		auto wide = decode_multibyte (line.raw_data, CP_UTF8);
+		auto encoded = code_page == 1200 || code_page == 1201
+			? wide_to_utf16 (wide, code_page == 1201)
+			: encode_multibyte (wide, (UINT) code_page);
+		auto decoded = code_page == 1200 || code_page == 1201
+			? utf16_to_wide (encoded, code_page == 1201)
+			: decode_multibyte (encoded, (UINT) code_page);
+
+		line.raw_data = encode_multibyte (decoded, CP_UTF8);
+	}
+
+	// The content now belongs to the selected encoding
+	set_encoding_value (code_page);
+
+	// A UTF-8 BOM survives only when the file was already UTF-8; UTF-16 gets
+	// its BOM on saving and a code page file has none
+	if (encoding == FileEncoding::utf8)
+	{
+		bom_offset = was_utf8 ? old_bom_offset : 0;
+	}
+	else if (encoding == FileEncoding::utf16)
+	{
+		bom_offset = 2;
+	}
+	else
+	{
+		bom_offset = 0;
+	}
+
+	// The text may have become shorter or wider, so the tab-expanded width of
+	// every line is measured again
+	longest_expanded = 0;
+
+	for (auto &line : lines)
+	{
+		measure (line);
+	}
+
+	return true;
+}
+
+bool File::reinterpret_encoding (int code_page, bool encode_current_content)
+{
+	// The new encoding must be supported before any state is changed
+	auto old_encoding = encoding;
+	auto old_utf16_be = utf16_be;
+	auto old_code_page = encoding_code_page;
+	auto old_bom_offset = bom_offset;
+
+	auto restore = [&] ()
+	{
+		encoding = old_encoding;
+		utf16_be = old_utf16_be;
+		encoding_code_page = old_code_page;
+		bom_offset = old_bom_offset;
+	};
+
+	if (!set_encoding_value (code_page))
+	{
+		return false;
+	}
+
+	// The bytes the new encoding is applied to: the current content encoded
+	// in the previous encoding when there are unsaved changes, the original
+	// file bytes otherwise
+	std::string source;
+
+	if (encode_current_content)
+	{
+		encoding = old_encoding;
+		utf16_be = old_utf16_be;
+		encoding_code_page = old_code_page;
+		bom_offset = old_bom_offset;
+
+		load_all ();
+		source = serialize_content ();
+
+		set_encoding_value (code_page);
+	}
+	else
+	{
+		auto read_handle = CreateFileW (
+			path.c_str (),
+			GENERIC_READ,
+			FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+			nullptr,
+			OPEN_EXISTING,
+			FILE_ATTRIBUTE_NORMAL,
+			nullptr
+		);
+
+		if (read_handle == INVALID_HANDLE_VALUE)
+		{
+			auto error = GetLastError ();
+
+			if (error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND)
+			{
+				restore ();
+				return false;
+			}
+		}
+		else
+		{
+			std::array<char, 65536> chunk {};
+
+			while (true)
+			{
+				DWORD got = 0;
+
+				if (!ReadFile (read_handle, chunk.data (), (DWORD) chunk.size (), &got, nullptr))
+				{
+					CloseHandle (read_handle);
+					restore ();
+					return false;
+				}
+
+				if (got == 0)
+				{
+					break;
+				}
+
+				source.append (chunk.data (), got);
+			}
+
+			CloseHandle (read_handle);
+		}
+	}
+
+	// The BOM is stripped only when it belongs to the selected encoding; a
+	// code page or the binary mode keeps every byte as data
+	bom_offset = 0;
+
+	if (encoding == FileEncoding::utf8)
+	{
+		if (source.size () >= 3
+			&& (unsigned char) source[0] == 0xEF
+			&& (unsigned char) source[1] == 0xBB
+			&& (unsigned char) source[2] == 0xBF)
+		{
+			bom_offset = 3;
+			source.erase (0, 3);
+		}
+	}
+	else if (encoding == FileEncoding::utf16)
+	{
+		if (source.size () >= 2 && (unsigned char) source[0] == 0xFF && (unsigned char) source[1] == 0xFE)
+		{
+			utf16_be = false;
+			bom_offset = 2;
+			source.erase (0, 2);
+		}
+		else if (source.size () >= 2 && (unsigned char) source[0] == 0xFE && (unsigned char) source[1] == 0xFF)
+		{
+			utf16_be = true;
+			bom_offset = 2;
+			source.erase (0, 2);
+		}
+	}
+
+	// The new source is decoded into the UTF-8 representation the editor uses
+	std::string utf8;
+
+	if (encoding == FileEncoding::binary)
+	{
+		utf8 = binary_to_utf8 (source);
+	}
+	else if (encoding == FileEncoding::utf16)
+	{
+		utf8 = encode_multibyte (utf16_to_wide (source, utf16_be), CP_UTF8);
+	}
+	else
+	{
+		auto cp = encoding == FileEncoding::utf8 ? CP_UTF8 : (UINT) encoding_code_page;
+		auto wide = decode_multibyte (source, cp);
+
+		// A code page that cannot decode the bytes keeps them as characters
+		utf8 = wide.empty () && !source.empty ()
+			? binary_to_utf8 (source)
+			: encode_multibyte (wide, CP_UTF8);
+	}
+
+	detect_newline (utf8);
+
+	lines.clear ();
+	longest_expanded = 0;
+
+	std::string cur;
+	split_lines (lines, utf8, cur, false);
+	lines.push_back ({ cur });
+
+	for (auto &l : lines)
+	{
+		measure (l);
+	}
+
+	// The whole file is represented by the decoded content now
+	if (handle != INVALID_HANDLE_VALUE)
+	{
+		CloseHandle (handle);
+		handle = INVALID_HANDLE_VALUE;
+	}
+
+	fully_loaded = true;
+	bytes_read = source.size ();
+
+	return true;
 }
 
 void File::detect_newline (const std::string &raw)
@@ -758,38 +1126,8 @@ bool File::save ()
 	// The whole content is needed for the reconstruction
 	load_all ();
 
-	// The lines are kept as UTF-8 by the editor; they are joined with their
-	// own newlines, so the pre-existing lines keep the newline they had
-	std::string utf8;
-
-	for (auto &l : lines)
-	{
-		utf8 += l.raw_data;
-		utf8 += l.newline;
-	}
-
 	// The content is written in the encoding the file was opened with
-	std::string content;
-
-	if (encoding == FileEncoding::utf16)
-	{
-		auto wide = decode_multibyte (utf8, CP_UTF8);
-		content = utf16_be ? "\xFE\xFF" : "\xFF\xFE";
-		content += wide_to_utf16 (wide, utf16_be);
-	}
-	else if (encoding == FileEncoding::binary)
-	{
-		content = utf8_to_binary (utf8);
-	}
-	else
-	{
-		if (bom_offset > 0)
-		{
-			content += "\xEF\xBB\xBF";
-		}
-
-		content += utf8;
-	}
+	auto content = serialize_content ();
 
 	// The previous content is replaced with the new one
 	auto write_handle = CreateFileW (

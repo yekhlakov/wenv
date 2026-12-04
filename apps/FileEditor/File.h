@@ -22,12 +22,15 @@ struct FileLine
 
 // The encoding a file was opened with. It is detected from the first bytes of
 // the file and remembered in the persistent context, so the file is saved
-// back in the same encoding. The content of the editor is always UTF-8.
+// back in the same encoding. The content of the editor is always UTF-8. A
+// code_page entry keeps a single-byte Windows code page (including the
+// ISO-8859 family) selected by the encoding modal.
 enum class FileEncoding
 {
 	utf8,
 	utf16,
-	binary
+	binary,
+	code_page
 };
 
 // The total number of lines is not known until the entire file is loaded.
@@ -92,6 +95,9 @@ class File
 	FileEncoding encoding = FileEncoding::utf8;
 	bool utf16_be = false;
 
+	// The code page of a FileEncoding::code_page file
+	int encoding_code_page = 0;
+
 	// The tab width longest_expanded was measured with
 	int measured_tab_width = 4;
 
@@ -115,6 +121,12 @@ public:
 	bool is_fully_loaded () const { return fully_loaded; }
 	std::uint64_t get_file_size () const { return total_size; }
 	FileEncoding get_encoding () const { return encoding; }
+
+	// The code page that represents the encoding: 65001 for UTF-8, 1200/1201
+	// for the little/big endian UTF-16, -1 for binary and the Windows code
+	// page for FileEncoding::code_page
+	int get_code_page () const;
+
 	int get_line_count () const { return fully_loaded ? (int) lines.size () : UNKNOWN_LINE_COUNT; }
 
 	// Expand the line with the current tab width and widen longest_expanded
@@ -135,7 +147,29 @@ public:
 	// success
 	bool save ();
 
+	// Reinterpret the file bytes in the given code page without writing the
+	// file. Without unsaved changes the bytes are read back from disk, so a
+	// later switch always starts from the same original representation. With
+	// unsaved changes the current content is first serialized in the current
+	// encoding, then decoded as the new one. Returns false when the code page
+	// is not supported or the file cannot be read
+	bool reinterpret_encoding (int code_page, bool encode_current_content);
+
+	// Change the encoding of the content without writing the file: the text
+	// is encoded in the given code page and decoded back, so the characters
+	// the code page cannot represent are lost. The internal text is otherwise
+	// unchanged. Binary and unsupported code pages are rejected
+	bool change_encoding (int code_page);
+
 private:
+	// Set the encoding fields from the stored code page; false for an
+	// unsupported value
+	bool set_encoding_value (int code_page);
+
+	// Serialize the loaded lines in the current encoding, including the BOM
+	// the file is saved with
+	std::string serialize_content () const;
+
 	// Determine the newline of the file from the beginning of its content
 	void detect_newline (const std::string &raw);
 
