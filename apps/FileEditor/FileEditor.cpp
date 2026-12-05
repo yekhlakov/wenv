@@ -383,14 +383,9 @@ void FileEditor::redraw (const std::string &path)
 	file->ensure_loaded (*top, area.height);
 
 	// Clamp the visible window to the content
+	clamp_viewport (file, top, left, area.width, area.height);
+
 	auto line_count = file->get_line_count ();
-	if (line_count != UNKNOWN_LINE_COUNT)
-	{
-		*top = min (*top, max (0, line_count - area.height));
-	}
-	*top = max (*top, 0);
-	*left = min (*left, max (0, (int) file->longest_expanded - area.width));
-	*left = max (*left, 0);
 
 	// The editing mode state and the per-file cursor position
 	auto is_editing = get_is_editing ();
@@ -1213,6 +1208,95 @@ bool FileEditor::handle_mouse_drag (::Wenv::Display::Rect client_area, ::Wenv::D
 	}
 
 	// The redraw shows the moved end of the selection band
+	redraw_all (*get_focused_path ());
+
+	return true;
+}
+
+bool FileEditor::handle_mouse_wheel (::Wenv::Display::Rect client_area, ::Wenv::Display::Pos position, int direction, int modifiers)
+{
+	(void) position;
+
+	// The modifier flag of the control key (see Window::current_mods)
+	constexpr int ctrl = 1;
+
+	auto full_path = get_full_path ();
+	auto file = get_file ();
+
+	if (full_path.empty () || file == nullptr)
+	{
+		return false;
+	}
+
+	// Store position in persistent context per file, keyed by full path
+	auto top = get_file_top_line (full_path);
+	auto left = get_file_left_column (full_path);
+
+	// The wheel rolls the viewport the way the arrow keys do: the plain
+	// wheel rolls it vertically, the Ctrl-assisted one horizontally
+	if (modifiers & ctrl)
+	{
+		*left += direction;
+	}
+	else
+	{
+		*top += direction;
+	}
+
+	// At least one line and one column are always visible
+	auto visible_height = client_area.height > 0 ? client_area.height : 1;
+	auto visible_width = client_area.width > 0 ? client_area.width : 1;
+
+	// The scroll cannot go past the content: the same clamping the redraw
+	// applies before drawing
+	clamp_viewport (file, top, left, visible_width, visible_height);
+
+	// The viewing mode has no cursor: the viewport is all there is
+	if (!*get_is_editing ())
+	{
+		redraw_all (*get_focused_path ());
+
+		return true;
+	}
+
+	// The editing mode keeps the input cursor on the screen: it rides with
+	// its text while the scroll lets it stay in the visible window, and
+	// holds the edge of the window the scroll has pushed it to
+	auto cursor_line = get_file_cursor_line (full_path);
+	auto cursor_pos = get_file_cursor_pos (full_path);
+	auto tab_width = *get_tab_width (current_display->get_persistent_context ());
+
+	if (modifiers & ctrl)
+	{
+		// The horizontal scroll pushes the cursor out of the window by its
+		// display column: the cursor holds the edge column of the window
+		auto display_pos = file_line_display_pos (file, *cursor_line, *cursor_pos, tab_width);
+
+		if (display_pos < *left)
+		{
+			*cursor_pos = file_line_raw_pos (file, *cursor_line, *left, tab_width);
+		}
+		else if (display_pos >= *left + visible_width)
+		{
+			*cursor_pos = file_line_raw_pos (file, *cursor_line, *left + visible_width - 1, tab_width);
+		}
+	}
+	else
+	{
+		// The vertical scroll pushes the cursor out of the window by its
+		// line: the cursor moves onto the line at the edge of the window
+		// (past the end of the file when there is no such line) keeping
+		// its display column
+		if (*cursor_line < *top || *cursor_line >= *top + visible_height)
+		{
+			auto keep_column = file_line_display_pos (file, *cursor_line, *cursor_pos, tab_width);
+
+			*cursor_line = min (max (*cursor_line, *top), *top + visible_height - 1);
+			*cursor_pos = file_line_raw_pos (file, *cursor_line, keep_column, tab_width);
+		}
+	}
+
+	// The redraw shows the rolled viewport and the adjusted cursor
 	redraw_all (*get_focused_path ());
 
 	return true;
@@ -2658,6 +2742,22 @@ void FileEditor::store_encoding ()
 	auto stored = persistent->get<int> (key, [file] () { return new int { file->get_code_page () }; });
 
 	*stored = file->get_code_page ();
+}
+
+// Clamp the visible window (its top line and left column) to the content
+// bounds of the given file
+void FileEditor::clamp_viewport (File *file, int *top, int *left, int visible_width, int visible_height)
+{
+	auto line_count = file != nullptr ? file->get_line_count () : UNKNOWN_LINE_COUNT;
+
+	if (line_count != UNKNOWN_LINE_COUNT)
+	{
+		*top = min (*top, max (0, line_count - visible_height));
+	}
+
+	*top = max (*top, 0);
+	*left = min (*left, max (0, file != nullptr ? (int) file->longest_expanded - visible_width : 0));
+	*left = max (*left, 0);
 }
 
 void FileEditor::clamp_positions_after_encoding_change ()

@@ -116,6 +116,10 @@ class FileEditor : public App
 	int * get_file_cursor_line (const std::wstring &full_path);
 	int * get_file_cursor_pos (const std::wstring &full_path);
 
+	// Clamp the visible window (its top line and left column) to the content
+	// bounds of the given file
+	void clamp_viewport (File *file, int *top, int *left, int visible_width, int visible_height);
+
 	// The editing internals are open to the subclasses, which lets the
 	// tests drive the editing and the undo directly
 protected:
@@ -293,6 +297,7 @@ public:
 	virtual bool handle_keydown (unsigned int key, int modifiers) override;
 	virtual bool handle_keyup (unsigned int key, int modifiers) override;
 	virtual bool handle_mouse_drag (::Wenv::Display::Rect client_area, ::Wenv::Display::Pos position, int modifiers) override;
+	virtual bool handle_mouse_wheel (::Wenv::Display::Rect client_area, ::Wenv::Display::Pos position, int direction, int modifiers) override;
 
 	void redraw_all (const std::string &path);
 };

@@ -50,6 +50,7 @@ When your changes alter the code structure (new/moved/removed files or directori
 - Use Visual Studio or `msbuild` to build the project.
 - Target platforms: Win32, x64.
 - This is a Win32 windowed application (despite being "text-based": the text is drawn on the graphics window, not printed to a console).
+- Use available mcp to explore codebase
 
 ## Code style
 - Use Allman-like code style
