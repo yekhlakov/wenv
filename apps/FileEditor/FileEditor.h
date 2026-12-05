@@ -26,6 +26,10 @@ void editor_exit (::Wenv::Display::Display *display, ::Wenv::Context *context);
 // nothing outside the editing mode
 void editor_save (::Wenv::Display::Display *display, ::Wenv::Context *context);
 
+// The Shift+F2 command of the editor: show the "Save as" modal asking where
+// to save the file; does nothing outside the editing mode
+void editor_save_as (::Wenv::Display::Display *display, ::Wenv::Context *context);
+
 // Reinterpret the current file content in the given code page without saving
 // it; the file editor of the display is used, nothing happens without one
 void editor_switch_encoding (::Wenv::Display::Display *display, int code_page);
@@ -277,6 +281,20 @@ public:
 	// so the session continues, and the file counts as edited again as
 	// soon as anything is edited or undone
 	void save_changes ();
+
+	// Save the current content of the file to the given path; on success
+	// the session switches to the file just written, which counts as saved
+	// while the undo stack is kept
+	void save_as (const std::wstring &target);
+
+	// True when the given path points at the file currently being edited
+	// (the paths are compared case-insensitively, the way Windows matches
+	// them)
+	bool is_current_file (const std::wstring &path);
+
+	// Show the "Save as" modal: the text input prefilled with the name of
+	// the current file, the Save button writes the content to it
+	void show_save_as_modal ();
 
 	// Reinterpret the file content in the given code page without writing it;
 	// unsaved edits are first encoded back in the previous encoding

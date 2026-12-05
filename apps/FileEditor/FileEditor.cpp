@@ -203,6 +203,23 @@ void editor_save (::Wenv::Display::Display *display, ::Wenv::Context *context)
 	}
 }
 
+// The Shift+F2 command of the editor: show the "Save as" modal; only the
+// editing mode saves
+void editor_save_as (::Wenv::Display::Display *display, ::Wenv::Context *context)
+{
+	if (context == nullptr || !*context->get<bool> ("is_editing", [] () { return new bool { false }; }))
+	{
+		return;
+	}
+
+	auto editor = get_editor_app (display);
+
+	if (editor != nullptr)
+	{
+		editor->show_save_as_modal ();
+	}
+}
+
 // The F8 command of the editor: reinterpret the file content in the selected
 // encoding without touching the file on disk
 void editor_switch_encoding (::Wenv::Display::Display *display, int code_page)
@@ -396,7 +413,8 @@ void FileEditor::redraw (const std::string &path)
 	// The func menu commands follow the editing mode: the F2 "Save" command
 	// is shown only while editing (a viewed file has nothing to save), the
 	// F6 command offers the mode it would switch to and the destructive
-	// Alt+F8 "ChgEnc" command exists only in the editing mode
+	// Alt+F8 "ChgEnc" and Shift+F2 "SaveAs" commands exist only in the
+	// editing mode
 	auto commands = current_context->get<std::vector<FuncMenuCommand>> ("func_menu.default");
 
 	if (commands != nullptr)
@@ -410,6 +428,13 @@ void FileEditor::redraw (const std::string &path)
 	if (alt_commands != nullptr && alt_commands->size () > 7)
 	{
 		(*alt_commands)[7].name = *is_editing ? L"ChgEnc" : L"";
+	}
+
+	auto shift_commands = current_context->get<std::vector<FuncMenuCommand>> ("func_menu.shift");
+
+	if (shift_commands != nullptr && shift_commands->size () > 1)
+	{
+		(*shift_commands)[1].name = *is_editing ? L"SaveAs" : L"";
 	}
 
 	// The display position of the cursor within its line. The cursor is kept
@@ -2620,6 +2645,72 @@ void FileEditor::save_changes ()
 	}
 }
 
+// The file name of the given path: the part after the last separator
+static std::wstring path_file_name (const std::wstring &path)
+{
+	auto pos = path.find_last_of (L"\\/");
+
+	return pos == std::wstring::npos ? path : path.substr (pos + 1);
+}
+
+// The directory part of the given path: everything before the last
+// separator; empty when the path holds none
+static std::wstring path_directory (const std::wstring &path)
+{
+	auto pos = path.find_last_of (L"\\/");
+
+	return pos == std::wstring::npos ? L"" : path.substr (0, pos);
+}
+
+// Save the current content of the file to the given path; on success the
+// session switches to the file just written, which counts as saved while
+// the undo stack is kept
+void FileEditor::save_as (const std::wstring &target)
+{
+	auto file = get_file ();
+
+	// The session switches only to a file that has actually been written
+	if (file == nullptr || current_context == nullptr || !file->save_as (target))
+	{
+		return;
+	}
+
+	// The directory and the plain name of the written file become the new
+	// working file, so the next redraw loads it from disk the same way the
+	// file manager opens a file
+	auto directory = path_directory (target);
+
+	if (!directory.empty ())
+	{
+		current_context->set ("edit-pwd", new std::wstring { directory });
+	}
+
+	current_context->set ("edit-target", new std::wstring { path_file_name (target) });
+
+	// The file on disk now uses the current encoding, so it may be
+	// remembered for the next opening
+	store_encoding ();
+
+	encoding_changed = false;
+	encoding_before_change = file->get_code_page ();
+
+	// The saved content matches the current undo stack state: any further
+	// edit or undo application makes the file edited again. The stack is
+	// kept, so the session may still be undone back across the save
+	saved_undo_stack_size = (int) undo_stack.size ();
+	update_pending_changes ();
+}
+
+// The given path points at the file currently being edited when it matches
+// the full path of it, case-insensitively
+bool FileEditor::is_current_file (const std::wstring &path)
+{
+	auto full_path = get_full_path ();
+
+	return !full_path.empty () && !path.empty ()
+		&& maxy::strings::tolower (path) == maxy::strings::tolower (full_path);
+}
+
 void FileEditor::switch_encoding (int code_page)
 {
 	if (current_context == nullptr || current_display == nullptr)
@@ -2832,6 +2923,151 @@ void FileEditor::show_guard_modal (const std::string &action)
 		::Wenv::Display::Palette::Warning_element_color,
 		::Wenv::Display::Palette::Warning_element_color,
 		::Wenv::Display::Palette::Warning_element_color
+	);
+}
+
+// Whether the given path exists, as a file or as a directory
+static bool path_exists (const std::wstring &path)
+{
+	return GetFileAttributesW (path.c_str ()) != INVALID_FILE_ATTRIBUTES;
+}
+
+// The target path of a "Save as": a drive-lettered name is taken as the path
+// itself, a rooted name belongs to the drive of the working directory, a
+// bare file name points next to the edited file
+static std::wstring make_save_as_path (const std::wstring &pwd, const std::wstring &name)
+{
+	if (name.size () >= 2 && name[1] == L':')
+	{
+		return name;
+	}
+
+	if (!name.empty () && name[0] == L'\\')
+	{
+		// A rooted name sits on the drive of the working directory
+		auto drive = pwd.size () >= 2 && pwd[1] == L':' ? pwd.substr (0, 2) : L"";
+
+		return drive + name;
+	}
+
+	auto path = pwd;
+
+	if (path.back () != L'\\' && path.back () != L'/')
+	{
+		path += L"\\";
+	}
+
+	return path + name;
+}
+
+// The command of the Overwrite button of the "Save as" confirmation: the
+// content is written to the target remembered in the editor context
+static void save_as_modal_overwrite (::Wenv::Display::Display *display)
+{
+	auto ctx = display != nullptr ? display->get_context ("file-editor") : nullptr;
+	auto editor = get_editor_app (display);
+	auto target = ctx != nullptr ? ctx->get<std::wstring> ("save-as-target") : nullptr;
+
+	if (editor != nullptr && target != nullptr && !target->empty ())
+	{
+		editor->save_as (*target);
+	}
+}
+
+// Show the confirmation asked for when the target of a "Save as" already
+// exists: the overwrite proceeds only after it is approved
+static void show_save_as_confirm_modal (::Wenv::Display::Display *display, const std::wstring &target)
+{
+	std::vector<::Wenv::Display::ModalButton> buttons =
+	{
+		{ L"Overwrite", save_as_modal_overwrite },
+		{ L"Cancel", nullptr }
+	};
+
+	display->show_modal
+	(
+		"guard",
+		L"Save as",
+		L"Are you sure you want to overwrite the file \"" + target + L"\"?",
+		buttons,
+		::Wenv::Display::Palette::Warning_element_color,
+		::Wenv::Display::Palette::Warning_element_color,
+		::Wenv::Display::Palette::Default_color
+	);
+}
+
+// The command of the Save button of the "Save as" modal: the content is
+// written to the file name typed into the text input box
+static void save_as_modal_save (::Wenv::Display::Display *display)
+{
+	auto ctx = display != nullptr ? display->get_context ("file-editor") : nullptr;
+	auto modal = display != nullptr ? display->get_context ("modal") : nullptr;
+	auto editor = get_editor_app (display);
+
+	if (ctx == nullptr || modal == nullptr || editor == nullptr)
+	{
+		return;
+	}
+
+	auto input = modal->get<std::wstring> ("modal-text-input");
+	auto pwd = ctx->get<std::wstring> ("edit-pwd");
+
+	// An empty name has nothing to save to
+	if (input == nullptr || input->empty () || pwd == nullptr || pwd->empty ())
+	{
+		return;
+	}
+
+	auto target = make_save_as_path (*pwd, *input);
+
+	// The current file under its own name is saved the usual way
+	if (editor->is_current_file (target))
+	{
+		editor->save_changes ();
+		return;
+	}
+
+	// An existing file is overwritten only after the confirmation; the
+	// target is remembered so the answer can act on it
+	if (path_exists (target))
+	{
+		ctx->set ("save-as-target", new std::wstring { target });
+
+		show_save_as_confirm_modal (display, target);
+		return;
+	}
+
+	editor->save_as (target);
+}
+
+// Show the "Save as" modal: the text input prefilled with the name of the
+// current file, the Save button writes the content to it
+void FileEditor::show_save_as_modal ()
+{
+	if (current_display == nullptr || current_context == nullptr)
+	{
+		return;
+	}
+
+	// The input starts with the plain name of the current file
+	auto name = get_edit_target ();
+
+	std::vector<::Wenv::Display::ModalButton> buttons =
+	{
+		{ L"Save", save_as_modal_save },
+		{ L"Cancel", nullptr }
+	};
+
+	current_display->show_modal
+	(
+		"save-as",
+		L"Save as",
+		L"Target file name:",
+		buttons,
+		::Wenv::Display::Palette::Active_element_color,
+		::Wenv::Display::Palette::Default_color,
+		::Wenv::Display::Palette::Default_color,
+		name != nullptr ? *name : std::wstring {}
 	);
 }
 

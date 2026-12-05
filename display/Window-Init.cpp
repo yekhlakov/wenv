@@ -80,7 +80,8 @@ std::vector<::Wenv::Apps::FuncMenuCommand> * make_func_menu_default_commands ()
 // to do with the unsaved changes first). The func menu redraws the apps of
 // the context after a command has run, so the mode change shows up in the
 // editor and its status bar. The alt list holds the destructive Alt+F8
-// "ChgEnc" command of the editing mode
+// "ChgEnc" command of the editing mode, the shift list holds its Shift+F2
+// "SaveAs" one
 std::vector<::Wenv::Apps::FuncMenuCommand> * make_func_menu_file_editor_commands ()
 {
 	auto commands = make_func_menu_default_commands ();
@@ -147,6 +148,25 @@ std::vector<::Wenv::Apps::FuncMenuCommand> * make_func_menu_file_editor_alt_comm
 		[] (::Wenv::Display::Display *display, ::Wenv::Context *context)
 		{
 			::Wenv::Apps::show_change_encoding_modal (display, context);
+		}
+	};
+
+	return commands;
+}
+
+// Build the shift func menu command list of the file editor: Shift+F2 saves
+// the edited file under another name asked for in the modal. Like the plain
+// saving, the command exists only in the editing mode
+std::vector<::Wenv::Apps::FuncMenuCommand> * make_func_menu_file_editor_shift_commands ()
+{
+	auto commands = new std::vector<::Wenv::Apps::FuncMenuCommand> (12);
+
+	(*commands)[1] = {
+		L"SaveAs",
+
+		[] (::Wenv::Display::Display *display, ::Wenv::Context *context)
+		{
+			::Wenv::Apps::editor_save_as (display, context);
 		}
 	};
 
@@ -507,9 +527,11 @@ void Window::initialize ()
 
 	// The default command list of the editor: F2 saves the file in the
 	// editing mode, F3 cycles the tab width, F6 toggles the editing mode,
-	// F10 exits the display
+	// F10 exits the display. The alt list holds the Alt+F8 encoding change,
+	// the shift list the Shift+F2 "Save as" command
 	grid->context->set ("func_menu.default", make_func_menu_file_editor_commands ());
 	grid->context->set ("func_menu.alt", make_func_menu_file_editor_alt_commands ());
+	grid->context->set ("func_menu.shift", make_func_menu_file_editor_shift_commands ());
 
         d->grid = grid;
 
@@ -522,6 +544,14 @@ void Window::initialize ()
         auto modal_buttons = d->add_app (new ::Wenv::Apps::ModalButtons { L"modal-buttons" });
 
         d->add_modal ("guard", new ::Wenv::Display::Modal { modal_title, modal_text, modal_buttons });
+
+        // The "Save as" modal: its middle block holds the text input box
+        // (with the text block above it) instead of the plain text block
+        auto modal_text_input = d->add_app (new ::Wenv::Apps::ModalTextInput { L"modal-text-input" });
+
+        auto save_as_modal = new ::Wenv::Display::Modal { modal_title, modal_text_input, modal_buttons };
+        save_as_modal->has_input_line = true;
+        d->add_modal ("save-as", save_as_modal);
 
         // The encoding modal: its middle block is the scrollable encoding
         // list, the title and the cancel button are the shared editor ones

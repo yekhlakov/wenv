@@ -1121,15 +1121,10 @@ void File::load_all ()
 	}
 }
 
-bool File::save ()
+// Write the given content to the file at the given path, replacing the
+// previous content; a missing file is created. Returns true on success
+static bool write_content (const std::wstring &path, const std::string &content)
 {
-	// The whole content is needed for the reconstruction
-	load_all ();
-
-	// The content is written in the encoding the file was opened with
-	auto content = serialize_content ();
-
-	// The previous content is replaced with the new one
 	auto write_handle = CreateFileW (
 		path.c_str (),
 		GENERIC_WRITE,
@@ -1151,13 +1146,36 @@ bool File::save ()
 
 	CloseHandle (write_handle);
 
-	if (ok)
+	return ok;
+}
+
+bool File::save ()
+{
+	// The whole content is needed for the reconstruction
+	load_all ();
+
+	// The content is written in the encoding the file was opened with
+	auto content = serialize_content ();
+
+	if (!write_content (path, content))
 	{
-		// The file on disk now matches the loaded content
-		total_size = content.size ();
+		return false;
 	}
 
-	return ok;
+	// The file on disk now matches the loaded content
+	total_size = content.size ();
+
+	return true;
+}
+
+bool File::save_as (const std::wstring &new_path)
+{
+	// The whole content is needed for the reconstruction
+	load_all ();
+
+	// The content is written in the encoding the file was opened with; the
+	// file this object works with is left alone
+	return write_content (new_path, serialize_content ());
 }
 
 }

@@ -147,6 +147,11 @@ public:
 	// success
 	bool save ();
 
+	// Save the current content of the file to the given path: a missing
+	// file is created, an existing one is replaced. The file itself keeps
+	// its own path and state; returns true on success
+	bool save_as (const std::wstring &new_path);
+
 	// Reinterpret the file bytes in the given code page without writing the
 	// file. Without unsaved changes the bytes are read back from disk, so a
 	// later switch always starts from the same original representation. With
