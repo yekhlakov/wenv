@@ -258,7 +258,9 @@ bool FuncMenu::handle_keydown (unsigned int key, int modifiers)
 	{
 		auto index = key - VK_F1;
 
-		if (index < active_commands.size () && active_commands[index].action)
+		// Only a command that is currently displayed can run: a hidden one
+		// (an empty name) stays inert, the same way the clicks are answered
+		if (index < active_commands.size () && !active_commands[index].name.empty () && active_commands[index].action)
 		{
 			active_commands[index].action (current_display, current_context);
 

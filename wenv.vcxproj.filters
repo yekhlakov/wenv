@@ -87,6 +87,9 @@
     <ClInclude Include="apps\FileEditor\File.h">
       <Filter>Файлы заголовков</Filter>
     </ClInclude>
+    <ClInclude Include="apps\FileEditor\HexView.h">
+      <Filter>Файлы заголовков</Filter>
+    </ClInclude>
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="wenv.cpp">
@@ -156,6 +159,9 @@
       <Filter>Исходные файлы</Filter>
     </ClCompile>
     <ClCompile Include="apps\FileEditor\File.cpp">
+      <Filter>Исходные файлы</Filter>
+    </ClCompile>
+    <ClCompile Include="apps\FileEditor\HexView.cpp">
       <Filter>Исходные файлы</Filter>
     </ClCompile>
   </ItemGroup>

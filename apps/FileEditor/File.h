@@ -55,6 +55,19 @@ int utf8_next_pos (const std::string &raw, int pos);
 // of the given byte position on the line, or 0 if none
 int utf8_prev_pos (const std::string &raw, int pos);
 
+// Convert a whole byte sequence with Win32. An empty result means the source
+// could not be converted (or was empty)
+std::wstring decode_multibyte (const std::string &bytes, UINT code_page, DWORD flags = 0);
+
+// On Windows a wchar_t is one UTF-16 code unit, so UTF-16 needs no Win32
+// conversion: the code units are copied, swapping the bytes of the big endian
+// flavor
+std::wstring utf16_to_wide (const std::string &raw, bool be);
+
+// Binary content is exposed as one character per byte, so every byte can be
+// displayed, edited and written back unchanged
+std::string binary_to_utf8 (const std::string &raw);
+
 // The tab width of the file editor, stored in the given persistent context, so
 // it survives restarts. A fresh environment uses 4. The width is kept within
 // the 1..9 range the display assumes

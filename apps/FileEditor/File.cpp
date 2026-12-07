@@ -146,7 +146,7 @@ int utf8_prev_pos (const std::string &raw, int pos)
 
 // Convert a whole sequence with Win32. An empty result means the source could
 // not be converted (or was empty)
-static std::wstring decode_multibyte (const std::string &bytes, UINT code_page, DWORD flags = 0)
+std::wstring decode_multibyte (const std::string &bytes, UINT code_page, DWORD flags)
 {
 	if (bytes.empty ())
 	{
@@ -195,7 +195,7 @@ static bool is_supported_code_page (int code_page)
 // On Windows a wchar_t is one UTF-16 code unit, so UTF-16 needs no Win32
 // conversion: the code units are copied, swapping the bytes of the big endian
 // flavor
-static std::wstring utf16_to_wide (const std::string &raw, bool be)
+std::wstring utf16_to_wide (const std::string &raw, bool be)
 {
 	std::wstring wide;
 	wide.reserve (raw.size () / 2);
@@ -236,7 +236,7 @@ static std::string wide_to_utf16 (const std::wstring &wide, bool be)
 
 // Binary content is exposed as one character per byte, so every byte can be
 // displayed, edited and written back unchanged
-static std::string binary_to_utf8 (const std::string &raw)
+std::string binary_to_utf8 (const std::string &raw)
 {
 	std::wstring wide;
 

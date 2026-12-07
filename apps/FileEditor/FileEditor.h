@@ -2,6 +2,7 @@
 #include <string>
 #include <vector>
 #include "../App.h"
+#include "HexView.h"
 
 namespace Wenv::Apps
 {
@@ -10,6 +11,15 @@ class File;
 
 // Toggle the editing mode flag of the file editor kept in the given context
 void toggle_editing_mode (::Wenv::Context *context);
+
+// The full path of the file being edited as assembled from the working
+// directory and the target kept in the given context; empty when either is
+// missing
+std::wstring editor_full_path (::Wenv::Context *context);
+
+// The F4 command of the editor: switch the view between the text and the
+// hex representation of the file; the file itself is not touched
+void editor_toggle_hex_mode (::Wenv::Display::Display *display, ::Wenv::Context *context);
 
 // Drop the undo stack of the file editor kept behind the given context
 void clear_undo (::Wenv::Context *context);
@@ -94,6 +104,32 @@ class FileEditor : public App
 	std::vector<App *> * get_app_group ();
 	bool * get_is_editing ();
 	bool * get_overwrite_mode ();
+
+	// The per-file hex view flag and the hex viewport top line, kept in the
+	// persistent context under the keys derived from the file path
+	bool * get_file_hex_mode (const std::wstring &full_path);
+	int * get_file_hex_top_line (const std::wstring &full_path);
+
+	// Update the func menu command names to follow the current mode of the
+	// editor: the editing-mode-only commands exist while editing, the hex
+	// view keeps only its own ones
+	void update_func_menu (bool is_editing, bool hex_mode);
+
+	// Draw the hex view of the file: the table of the raw file bytes, or
+	// nothing while the (yet unimplemented) hex editing is on. Updates the
+	// status bar as well
+	void draw_hex_view (const std::string &path, const std::wstring &full_path, ::Wenv::Display::Rect area, File *file);
+
+	// The file byte offset the given position of the hex view points at for
+	// the given selection domain: the position is mapped by the column of
+	// the domain, clamped into it, so a drag that has left the area keeps
+	// selecting the edge bytes
+	std::int64_t hex_mouse_offset (bool text_domain, ::Wenv::Display::Rect area, int hex_top, ::Wenv::Display::Pos position);
+
+	// The hex view selection to the windows clipboard: the contiguous hex
+	// digits of the selected bytes, or the characters they decode to; false
+	// when there is nothing selected to copy
+	bool copy_hex_selection ();
 
 	// The unsaved changes flag shared with the status bar: true while the
 	// undo stack size differs from the size the file was saved with
@@ -187,6 +223,14 @@ protected:
 	// Move the cursor to the first character of the nearest word to the right,
 	// continuing on the next lines; stops at the end of the file
 	void move_word_right (int *cursor_line, int *cursor_pos);
+
+	// The hex view of the current file: reads the file bytes from disk
+	// while the hex mode is on
+	HexView hex_view;
+
+	// True while the last redraw has shown the hex view: switching between
+	// the views drops the selection of the other one
+	bool hex_shown = false;
 
 	// The undo stack of the current editing session: the operations that
 	// revert the inputs made so far, the most recent last

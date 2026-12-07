@@ -73,9 +73,11 @@ std::vector<::Wenv::Apps::FuncMenuCommand> * make_func_menu_default_commands ()
 
 // Build the default func menu command list of the file editor: the F2 "Save"
 // command saves the file in the editing mode only, the F3 "TabSz" command
-// cycles the tab width of the editor, the F6 command toggles the editing mode
-// (the editor keeps its title and the F2 visibility up to date as its mode
-// changes), the F8 "Encod" command shows the modal selecting the file
+// cycles the tab width of the editor, the F4 "Hex" command switches the view
+// between the text and the hex representation of the file (the command shows
+// "Text" while the hex view is displayed, the editor keeps its label and the
+// F2 visibility up to date as its mode changes), the F6 command toggles the
+// editing mode, the F8 "Encod" command shows the modal selecting the file
 // encoding and the F10 "Exit" command closes the editor display (asking what
 // to do with the unsaved changes first). The func menu redraws the apps of
 // the context after a command has run, so the mode change shows up in the
@@ -101,6 +103,15 @@ std::vector<::Wenv::Apps::FuncMenuCommand> * make_func_menu_file_editor_commands
 		[] (::Wenv::Display::Display *display, ::Wenv::Context *)
 		{
 			::Wenv::Apps::cycle_tab_width (display->get_persistent_context ());
+		}
+	};
+
+	(*commands)[3] = {
+		L"Hex",
+
+		[] (::Wenv::Display::Display *display, ::Wenv::Context *context)
+		{
+			::Wenv::Apps::editor_toggle_hex_mode (display, context);
 		}
 	};
 

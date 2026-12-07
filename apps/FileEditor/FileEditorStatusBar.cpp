@@ -5,7 +5,9 @@
 #include "../../display/Palette.h"
 #include "../../Context.h"
 #include "File.h"
+#include "FileEditor.h"
 #include "FileEditorStatusBar.h"
+#include "HexView.h"
 
 namespace Wenv::Apps
 {
@@ -57,26 +59,21 @@ void FileEditorStatusBar::redraw (const std::string &path)
 	}
 
 	auto area = get_client_area (path);
-	auto target = get_edit_target ();
-	auto pwd = get_edit_pwd ();
 	auto file = get_file ();
 	auto is_editing = get_is_editing ();
 	auto overwrite_mode = get_overwrite_mode ();
 
-	if (target == nullptr || pwd == nullptr)
+	auto full_path = editor_full_path (current_context);
+
+	// Nothing to show without the file being edited
+	if (full_path.empty ())
 	{
 		return;
 	}
 
-	auto full_path = *pwd;
-	if (full_path.back () != L'\\' && full_path.back () != L'/')
-	{
-		full_path += L"\\";
-	}
-	full_path += *target;
-
 	auto top = get_file_top_line (full_path);
 	auto left = get_file_left_column (full_path);
+	auto hex_mode = get_file_hex_mode (full_path);
 
 	// The tab width is a persistent setting, shared with the editor
 	auto tab_width = *get_tab_width (current_display->get_persistent_context ());
@@ -99,7 +96,27 @@ void FileEditorStatusBar::redraw (const std::string &path)
 			? std::format (L"/{}", line_count)
 			: L"/?";
 
-		if (*is_editing)
+		if (*hex_mode)
+		{
+			// The hex view numbers the fixed-size lines of the raw file
+			// bytes instead of the text lines; the table is never scrolled
+			// horizontally, so the column part stays at the first one
+			auto hex_lines = ((std::uint64_t) file->get_file_size () + HexView::LINE_BYTES - 1) / HexView::LINE_BYTES;
+			auto hex_top = get_file_hex_top_line (full_path);
+			auto line_num = min (*hex_top + 1, (int) hex_lines);
+
+			parts =
+			{
+				{ std::format (L"  {} B  ", file->get_file_size ()), false },
+				{ std::format (L"{}", line_num), false },
+				{ std::format (L"/{}", hex_lines), false },
+				{ L"  Col 1", false },
+				{ std::format (L"  T{}", tab_width), false },
+				{ newline_part, false },
+				{ encoding_part (file->get_encoding (), file->get_code_page ()), false }
+			};
+		}
+		else if (*is_editing)
 		{
 			auto cursor_line = get_file_cursor_line (full_path);
 			auto cursor_pos = get_file_cursor_pos (full_path);
@@ -205,20 +222,6 @@ void FileEditorStatusBar::redraw (const std::string &path)
 	}
 }
 
-std::wstring * FileEditorStatusBar::get_edit_target ()
-{
-	// No default can be provided for this parameter because it is set
-	// from outside (the file manager) when the editor is opened
-	return current_context->get<std::wstring> ("edit-target");
-}
-
-std::wstring * FileEditorStatusBar::get_edit_pwd ()
-{
-	// No default can be provided for this parameter because it is set
-	// from outside (the file manager) together with edit-target
-	return current_context->get<std::wstring> ("edit-pwd");
-}
-
 File * FileEditorStatusBar::get_file ()
 {
 	// No default: the file is loaded and stored by the editor itself; the
@@ -270,6 +273,23 @@ int * FileEditorStatusBar::get_file_cursor_pos (const std::wstring &full_path)
 	// The cursor position is kept in the raw coordinates of the line, before
 	// the tab expansion
 	auto per_file_key = std::string { "cursor-pos:" } + maxy::strings::wchartoutf8 (full_path);
+
+	return current_display->get_persistent_context ()->get<int> (per_file_key, [] () { return new int { 0 }; });
+}
+
+bool * FileEditorStatusBar::get_file_hex_mode (const std::wstring &full_path)
+{
+	// The hex view flag of the file is kept in the persistent context the
+	// same way the editor keeps it
+	auto per_file_key = std::string { "hex-mode:" } + maxy::strings::wchartoutf8 (full_path);
+
+	return current_display->get_persistent_context ()->get<bool> (per_file_key, [] () { return new bool { false }; });
+}
+
+int * FileEditorStatusBar::get_file_hex_top_line (const std::wstring &full_path)
+{
+	// The hex viewport top line is kept per file as well
+	auto per_file_key = std::string { "hex-top-line:" } + maxy::strings::wchartoutf8 (full_path);
 
 	return current_display->get_persistent_context ()->get<int> (per_file_key, [] () { return new int { 0 }; });
 }

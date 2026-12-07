@@ -244,6 +244,55 @@ void editor_change_encoding (::Wenv::Display::Display *display, int code_page)
 	}
 }
 
+std::wstring editor_full_path (::Wenv::Context *context)
+{
+	// No target or working directory - no file is being edited
+	auto target = context != nullptr ? context->get<std::wstring> ("edit-target") : nullptr;
+	auto pwd = context != nullptr ? context->get<std::wstring> ("edit-pwd") : nullptr;
+
+	if (target == nullptr || target->empty () || pwd == nullptr || pwd->empty ())
+	{
+		return {};
+	}
+
+	auto full_path = *pwd;
+
+	if (full_path.back () != L'\\' && full_path.back () != L'/')
+	{
+		full_path += L"\\";
+	}
+
+	full_path += *target;
+
+	return full_path;
+}
+
+// The F4 command of the editor: switch the view between the text and the hex
+// representation of the file. Nothing is written and no edit is made: the
+// modes only differ in the way the same file is displayed
+void editor_toggle_hex_mode (::Wenv::Display::Display *display, ::Wenv::Context *context)
+{
+	if (context == nullptr || display == nullptr || display->get_persistent_context () == nullptr)
+	{
+		return;
+	}
+
+	auto full_path = editor_full_path (context);
+
+	// No file is being viewed
+	if (full_path.empty ())
+	{
+		return;
+	}
+
+	// The mode is remembered per file the way the viewport position is, so
+	// reopening the file shows it the same way again
+	auto key = std::string { "hex-mode:" } + maxy::strings::wchartoutf8 (full_path);
+	auto hex_mode = display->get_persistent_context ()->get<bool> (key, [] () { return new bool { false }; });
+
+	*hex_mode = !*hex_mode;
+}
+
 // The lexicographic order of the (line, pos) positions of the file
 static bool pos_less (int line_a, int pos_a, int line_b, int pos_b)
 {
@@ -379,9 +428,10 @@ void FileEditor::redraw (const std::string &path)
 		current_context->set ("file", file);
 		current_context->set ("viewed-path", new std::wstring { full_path });
 
-		// The selection is not kept across the opened files, but survives
-		// the switches between the viewing and the editing modes
+		// The selections are not kept across the opened files: opening the
+		// file again starts with none
 		clear_selection ();
+		hex_view.clear_selection ();
 	}
 
 	// The tab width is a persistent setting, shared by the editor and its
@@ -392,9 +442,36 @@ void FileEditor::redraw (const std::string &path)
 
 	auto area = get_client_area (path);
 
+	// The editing mode state and the hex view flag of the file
+	auto is_editing = get_is_editing ();
+	auto hex_mode = get_file_hex_mode (full_path);
+
+	// The func menu commands follow the mode of the editor
+	update_func_menu (*is_editing, *hex_mode);
+
+	// The hex view shows the original bytes of the file instead of the text:
+	// it draws its own table and shares the func menu and the status bar
+	// with the text mode
+	if (*hex_mode)
+	{
+		draw_hex_view (path, full_path, area, file);
+		return;
+	}
+
+	// Returning to the text view drops the selection of the hex view
+	if (hex_shown)
+	{
+		hex_view.clear_selection ();
+		hex_shown = false;
+	}
+
 	// Store position in persistent context per file, keyed by full path
 	auto top = get_file_top_line (full_path);
 	auto left = get_file_left_column (full_path);
+
+	// The text view has no bytes to read from the file: the hex view handle
+	// is closed until it is shown again
+	hex_view.close ();
 
 	// Load more data if the viewport is near the end of loaded content
 	file->ensure_loaded (*top, area.height);
@@ -404,38 +481,10 @@ void FileEditor::redraw (const std::string &path)
 
 	auto line_count = file->get_line_count ();
 
-	// The editing mode state and the per-file cursor position
-	auto is_editing = get_is_editing ();
+	// The overwrite mode state and the per-file cursor position
 	auto overwrite_mode = get_overwrite_mode ();
 	auto cursor_line = get_file_cursor_line (full_path);
 	auto cursor_pos = get_file_cursor_pos (full_path);
-
-	// The func menu commands follow the editing mode: the F2 "Save" command
-	// is shown only while editing (a viewed file has nothing to save), the
-	// F6 command offers the mode it would switch to and the destructive
-	// Alt+F8 "ChgEnc" and Shift+F2 "SaveAs" commands exist only in the
-	// editing mode
-	auto commands = current_context->get<std::vector<FuncMenuCommand>> ("func_menu.default");
-
-	if (commands != nullptr)
-	{
-		(*commands)[1].name = *is_editing ? L"Save" : L"";
-		(*commands)[5].name = *is_editing ? L"View" : L"Edit";
-	}
-
-	auto alt_commands = current_context->get<std::vector<FuncMenuCommand>> ("func_menu.alt");
-
-	if (alt_commands != nullptr && alt_commands->size () > 7)
-	{
-		(*alt_commands)[7].name = *is_editing ? L"ChgEnc" : L"";
-	}
-
-	auto shift_commands = current_context->get<std::vector<FuncMenuCommand>> ("func_menu.shift");
-
-	if (shift_commands != nullptr && shift_commands->size () > 1)
-	{
-		(*shift_commands)[1].name = *is_editing ? L"SaveAs" : L"";
-	}
 
 	// The display position of the cursor within its line. The cursor is kept
 	// in the raw (before the tab expansion) coordinates of the file, and a tab
@@ -675,6 +724,112 @@ void FileEditor::redraw (const std::string &path)
 	}
 }
 
+void FileEditor::update_func_menu (bool is_editing, bool hex_mode)
+{
+	auto commands = current_context->get<std::vector<FuncMenuCommand>> ("func_menu.default");
+
+	if (commands != nullptr)
+	{
+		if (hex_mode)
+		{
+			// The hex view keeps only its own commands: F4 switches back to
+			// the text view, the encoding choice and the exit stay
+			(*commands)[1].name = L"";
+			(*commands)[2].name = L"";
+			(*commands)[3].name = L"Text";
+			(*commands)[5].name = L"";
+		}
+		else
+		{
+			// The F2 "Save" command is shown only while editing (a viewed
+			// file has nothing to save), the F6 command offers the mode it
+			// would switch to and the F4 command offers the hex view
+			(*commands)[1].name = is_editing ? L"Save" : L"";
+			(*commands)[2].name = L"TabSz";
+			(*commands)[3].name = L"Hex";
+			(*commands)[5].name = is_editing ? L"View" : L"Edit";
+		}
+	}
+
+	auto alt_commands = current_context->get<std::vector<FuncMenuCommand>> ("func_menu.alt");
+
+	if (alt_commands != nullptr && alt_commands->size () > 7)
+	{
+		// The destructive Alt+F8 "ChgEnc" command exists only in the
+		// editing mode of the text view
+		(*alt_commands)[7].name = is_editing && !hex_mode ? L"ChgEnc" : L"";
+	}
+
+	auto shift_commands = current_context->get<std::vector<FuncMenuCommand>> ("func_menu.shift");
+
+	if (shift_commands != nullptr && shift_commands->size () > 1)
+	{
+		// The same holds for the Shift+F2 "SaveAs" command
+		(*shift_commands)[1].name = is_editing && !hex_mode ? L"SaveAs" : L"";
+	}
+}
+
+void FileEditor::draw_hex_view (const std::string &path, const std::wstring &full_path, ::Wenv::Display::Rect area, File *file)
+{
+	// Entering the hex view drops the selection of the text view: its
+	// ranges belong to the text lines, not to the file bytes
+	if (!hex_shown)
+	{
+		clear_selection ();
+	}
+
+	hex_shown = true;
+
+	// The file bytes are read from the disk while the hex view is shown
+	hex_view.ensure (full_path);
+
+	auto hex_top = get_file_hex_top_line (full_path);
+
+	// The viewport is clamped to the hex lines of the file
+	*hex_top = max (*hex_top, 0);
+	*hex_top = min (*hex_top, max (0, hex_view.line_count () - area.height));
+
+	if (*get_is_editing ())
+	{
+		// The hex editing is not implemented yet: the editing mode displays
+		// nothing
+		current_display->with_color (::Wenv::Display::Palette::Default_color);
+		current_display->print_line (area, L"", current_display->PF_ERASE_BACKGROUND);
+	}
+	else
+	{
+		hex_view.draw (*current_display, area, *hex_top, file);
+	}
+
+	// The hex view has no text cursor of its own
+	current_display->is_cursor_visible = false;
+	current_display->is_cursor_overwrite = false;
+
+	// Update the status bar
+	auto status = get_status_bar ();
+	if (status != nullptr)
+	{
+		status->with_context (current_context)->redraw (path);
+	}
+}
+
+std::int64_t FileEditor::hex_mouse_offset (bool text_domain, ::Wenv::Display::Rect area, int hex_top, ::Wenv::Display::Pos position)
+{
+	auto hx = hex_view.hex_column_x (area.x);
+	auto tx = hex_view.text_column_x (area.x);
+
+	// The byte of the line: the position is mapped by the column of the
+	// selection domain, clamped into it when the drag has left the area
+	// sideways
+	auto byte = text_domain
+		? max (0, min (position.x - tx, HexView::LINE_BYTES - 1))
+		: HexView::hex_byte_at (max (0, min (position.x - hx, HexView::HEX_WIDTH - 1)));
+
+	// The line of the position; a drag may leave the area above or below,
+	// the offset is snapped into the file bounds by the resolution
+	return (std::int64_t) (hex_top + position.y) * HexView::LINE_BYTES + byte;
+}
+
 bool FileEditor::handle_click (::Wenv::Display::Rect client_area, ::Wenv::Display::Pos position, int modifiers)
 {
 	// Only the plain left-button clicks react in the editor
@@ -693,6 +848,50 @@ bool FileEditor::handle_click (::Wenv::Display::Rect client_area, ::Wenv::Displa
 	if (full_path.empty ())
 	{
 		return false;
+	}
+
+	// The hex view has no cursor: the mouse only makes the selections in
+	// its columns
+	if (*get_file_hex_mode (full_path))
+	{
+		auto hex_top = get_file_hex_top_line (full_path);
+		auto file = get_file ();
+		auto code_page = file != nullptr ? file->get_code_page () : 65001;
+
+		auto hx = hex_view.hex_column_x (client_area.x);
+		auto tx = hex_view.text_column_x (client_area.x);
+
+		// The column the press has landed in, if any
+		bool text_domain = false;
+		auto byte = 0;
+		bool in_column = false;
+
+		if (position.x >= hx && position.x < hx + HexView::HEX_WIDTH)
+		{
+			in_column = true;
+			byte = HexView::hex_byte_at (position.x - hx);
+		}
+		else if (position.x >= tx && position.x < tx + HexView::LINE_BYTES)
+		{
+			in_column = true;
+			text_domain = true;
+			byte = max (0, min (position.x - tx, HexView::LINE_BYTES - 1));
+		}
+
+		// Any press drops the previous selection, whatever column it was
+		// made in
+		hex_view.clear_selection ();
+
+		if (in_column)
+		{
+			// The pressed byte (the character it belongs to in the text
+			// domain) becomes the selection the following drag extends
+			hex_view.begin_selection (text_domain, (std::int64_t) (*hex_top + position.y) * HexView::LINE_BYTES + byte, code_page);
+		}
+
+		redraw_all (*get_focused_path ());
+
+		return true;
 	}
 
 	// The click lands on the visible portion of the content: the row and
@@ -793,6 +992,14 @@ bool FileEditor::handle_keydown (unsigned int key, int modifiers)
 		return true;
 	}
 
+	// The hex view copies its own selection: the contiguous hex digits of
+	// the selected bytes, or the characters they decode to for the text
+	// domain selection
+	if ((modifiers & ctrl) && key == 'C' && copy_hex_selection ())
+	{
+		return true;
+	}
+
 	// The clipboard keys copy the selected text in both modes; the cut in
 	// the editing mode also removes the selected fragment, the same way the
 	// Delete key does
@@ -808,6 +1015,50 @@ bool FileEditor::handle_keydown (unsigned int key, int modifiers)
 		}
 
 		// The redraw shows the selection consumed by the cut
+		redraw_all (path);
+
+		return true;
+	}
+
+	// The hex view mode: the keys scroll the viewport the way the text
+	// viewing mode does, there is no cursor to move
+	if (*get_file_hex_mode (full_path))
+	{
+		auto hex_top = get_file_hex_top_line (full_path);
+
+		if (key == VK_UP)
+		{
+			(*hex_top)--;
+		}
+		else if (key == VK_DOWN)
+		{
+			(*hex_top)++;
+		}
+		else if (key == VK_PRIOR)
+		{
+			*hex_top -= area.height > 0 ? area.height : 1;
+		}
+		else if (key == VK_NEXT)
+		{
+			*hex_top += area.height > 0 ? area.height : 1;
+		}
+		else if (key == VK_HOME && (modifiers & ctrl))
+		{
+			*hex_top = 0;
+		}
+		else if (key == VK_END && (modifiers & ctrl))
+		{
+			// The past-the-end value is clamped to the content bounds
+			// during the redraw
+			hex_view.ensure (full_path);
+			*hex_top = hex_view.line_count ();
+		}
+		else
+		{
+			return false;
+		}
+
+		// The offsets are clamped to the content bounds during redraw
 		redraw_all (path);
 
 		return true;
@@ -1067,6 +1318,15 @@ bool FileEditor::handle_keyup (unsigned int key, int modifiers)
 		return true;
 	}
 
+	// The released left mouse button finishes the hex view drag selection
+	// the same way; the selection itself stays in place
+	if (key == VK_LBUTTON && hex_view.is_selecting ())
+	{
+		hex_view.end_mouse_drag ();
+
+		return true;
+	}
+
 	return false;
 }
 
@@ -1183,7 +1443,7 @@ bool FileEditor::mouse_press_selection (int modifiers, int *top, int *left, int 
 bool FileEditor::handle_mouse_drag (::Wenv::Display::Rect client_area, ::Wenv::Display::Pos position, int modifiers)
 {
 	// Only the drag started by the own press of the left button is answered
-	if (!mouse_selecting || current_context == nullptr)
+	if ((!mouse_selecting && !hex_view.is_selecting ()) || current_context == nullptr)
 	{
 		return false;
 	}
@@ -1193,6 +1453,24 @@ bool FileEditor::handle_mouse_drag (::Wenv::Display::Rect client_area, ::Wenv::D
 	if (full_path.empty ())
 	{
 		return false;
+	}
+
+	// The hex drag extends the selection made in one of the hex view
+	// columns
+	if (hex_view.is_selecting ())
+	{
+		auto hex_top = get_file_hex_top_line (full_path);
+		auto file = get_file ();
+		auto code_page = file != nullptr ? file->get_code_page () : 65001;
+
+		// The mouse end of the selection follows the position; the drag
+		// that has left the domain column selects its edge bytes
+		hex_view.drag_selection (hex_mouse_offset (hex_view.is_text_domain (), client_area, *hex_top, position), code_page);
+
+		// The redraw shows the moved end of the selection band
+		redraw_all (*get_focused_path ());
+
+		return true;
 	}
 
 	auto top = get_file_top_line (full_path);
@@ -1251,6 +1529,33 @@ bool FileEditor::handle_mouse_wheel (::Wenv::Display::Rect client_area, ::Wenv::
 	if (full_path.empty () || file == nullptr)
 	{
 		return false;
+	}
+
+	// The hex view rolls its viewport the way the text viewing mode does;
+	// there is no cursor to ride along
+	if (*get_file_hex_mode (full_path))
+	{
+		// There is no horizontal scrolling in the hex view
+		if (modifiers & ctrl)
+		{
+			return false;
+		}
+
+		auto hex_top = get_file_hex_top_line (full_path);
+
+		*hex_top += direction;
+
+		// The scroll cannot go past the content: the same clamping the
+		// redraw applies before drawing
+		hex_view.ensure (full_path);
+		auto visible_height = client_area.height > 0 ? client_area.height : 1;
+
+		*hex_top = max (*hex_top, 0);
+		*hex_top = min (*hex_top, max (0, hex_view.line_count () - visible_height));
+
+		redraw_all (*get_focused_path ());
+
+		return true;
 	}
 
 	// Store position in persistent context per file, keyed by full path
@@ -2005,6 +2310,36 @@ static std::string clipboard_text ()
 	CloseClipboard ();
 
 	return text;
+}
+
+// The hex view selection to the windows clipboard: the contiguous hex digits
+// of the selected bytes, or the characters they decode to for the text
+// domain selection; false when there is nothing selected to copy
+bool FileEditor::copy_hex_selection ()
+{
+	auto file = get_file ();
+
+	if (file == nullptr || !hex_view.has_selection ())
+	{
+		return false;
+	}
+
+	// The utf-8 text (or the hex digits) of the selection
+	auto text = hex_view.selection_text (file->get_code_page ());
+
+	if (text.empty ())
+	{
+		return false;
+	}
+
+	// The clipboard needs the owner window: opened without one, the system
+	// would drop the data on the emptying of the clipboard
+	if (current_display == nullptr || current_display->window == nullptr)
+	{
+		return false;
+	}
+
+	return copy_to_clipboard (current_display->window->hwnd, text);
 }
 
 bool FileEditor::normalize_selection (int *start_line, int *start_pos, int *end_line, int *end_pos)
@@ -3100,25 +3435,7 @@ std::wstring * FileEditor::get_edit_pwd ()
 
 std::wstring FileEditor::get_full_path ()
 {
-	auto target = get_edit_target ();
-	auto pwd = get_edit_pwd ();
-
-	// No target or working directory - no file is being edited
-	if (target == nullptr || target->empty () || pwd == nullptr || pwd->empty ())
-	{
-		return {};
-	}
-
-	auto full_path = *pwd;
-
-	if (full_path.back () != L'\\' && full_path.back () != L'/')
-	{
-		full_path += L"\\";
-	}
-
-	full_path += *target;
-
-	return full_path;
+	return editor_full_path (current_context);
 }
 
 std::wstring * FileEditor::get_viewed_path ()
@@ -3181,6 +3498,24 @@ bool * FileEditor::get_overwrite_mode ()
 	// Default: the insert mode. The state is reset whenever a file is opened
 	// for editing or the editing mode is toggled
 	return current_context->get<bool> ("overwrite-mode", [] () { return new bool { false }; });
+}
+
+bool * FileEditor::get_file_hex_mode (const std::wstring &full_path)
+{
+	// The hex view flag is kept per file in the persistent context like the
+	// viewport position is, so reopening the file shows it the same way
+	auto per_file_key = std::string { "hex-mode:" } + maxy::strings::wchartoutf8 (full_path);
+
+	return current_display->get_persistent_context ()->get<bool> (per_file_key, [] () { return new bool { false }; });
+}
+
+int * FileEditor::get_file_hex_top_line (const std::wstring &full_path)
+{
+	// The hex viewport top line is kept per file as well; a freshly opened
+	// hex view starts at the top
+	auto per_file_key = std::string { "hex-top-line:" } + maxy::strings::wchartoutf8 (full_path);
+
+	return current_display->get_persistent_context ()->get<int> (per_file_key, [] () { return new int { 0 }; });
 }
 
 bool * FileEditor::get_pending_changes ()
