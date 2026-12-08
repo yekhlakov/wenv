@@ -1,4 +1,5 @@
 #include <Windows.h>
+#include <algorithm>
 #include <iterator>
 #include <string>
 #include <vector>
@@ -91,8 +92,8 @@ static void guard_proceed (::Wenv::Display::Display *display)
 	}
 }
 
-// The "Save the changes" button: the (yet unimplemented) saving is followed
-// by the action that requested the guard
+// The "Save the changes" button: the saving is followed by the action that
+// requested the guard
 static void guard_save (::Wenv::Display::Display *display)
 {
 	auto editor = get_editor_app (display);
@@ -422,11 +423,29 @@ void FileEditor::redraw (const std::string &path)
 
 	if (file == nullptr || viewed_path == nullptr || *viewed_path != full_path)
 	{
+		// The byte-level undo operations describe the content of the
+		// previous file and cannot be applied to another one
+		bool had_raw_undo = std::any_of (undo_stack.begin (), undo_stack.end (),
+			[] (const UndoOperation &op) { return op.type == UndoType::raw; });
+
 		// A different file was requested - load it with its remembered encoding
+		hex_editing_active = false;
+		hex_view.set_buffer_source (nullptr);
+		hex_cursor = 0;
+		hex_cursor_text = false;
+		hex_cursor_digit = 0;
+
 		file = new File { full_path, current_display->get_persistent_context () };
 
 		current_context->set ("file", file);
 		current_context->set ("viewed-path", new std::wstring { full_path });
+
+		if (had_raw_undo)
+		{
+			undo_stack.clear ();
+			saved_undo_stack_size = 0;
+			update_pending_changes ();
+		}
 
 		// The selections are not kept across the opened files: opening the
 		// file again starts with none
@@ -456,6 +475,13 @@ void FileEditor::redraw (const std::string &path)
 	{
 		draw_hex_view (path, full_path, area, file);
 		return;
+	}
+
+	// Returning to the text view ends the hex editing, decoding the edited
+	// bytes back into the lines the text view shows
+	if (hex_editing_active)
+	{
+		end_hex_editing (file);
 	}
 
 	// Returning to the text view drops the selection of the hex view
@@ -732,12 +758,13 @@ void FileEditor::update_func_menu (bool is_editing, bool hex_mode)
 	{
 		if (hex_mode)
 		{
-			// The hex view keeps only its own commands: F4 switches back to
-			// the text view, the encoding choice and the exit stay
-			(*commands)[1].name = L"";
+			// The hex view keeps its own commands: F4 switches back to the
+			// text view, the F2 saving and the F6 mode switch exist in the
+			// editing mode, the encoding choice and the exit stay
+			(*commands)[1].name = is_editing ? L"Save" : L"";
 			(*commands)[2].name = L"";
 			(*commands)[3].name = L"Text";
-			(*commands)[5].name = L"";
+			(*commands)[5].name = is_editing ? L"View" : L"Edit";
 		}
 		else
 		{
@@ -755,9 +782,9 @@ void FileEditor::update_func_menu (bool is_editing, bool hex_mode)
 
 	if (alt_commands != nullptr && alt_commands->size () > 7)
 	{
-		// The destructive Alt+F8 "ChgEnc" command exists only in the
-		// editing mode of the text view
-		(*alt_commands)[7].name = is_editing && !hex_mode ? L"ChgEnc" : L"";
+		// The destructive Alt+F8 "ChgEnc" command exists in the editing
+		// mode of either view
+		(*alt_commands)[7].name = is_editing ? L"ChgEnc" : L"";
 	}
 
 	auto shift_commands = current_context->get<std::vector<FuncMenuCommand>> ("func_menu.shift");
@@ -765,7 +792,7 @@ void FileEditor::update_func_menu (bool is_editing, bool hex_mode)
 	if (shift_commands != nullptr && shift_commands->size () > 1)
 	{
 		// The same holds for the Shift+F2 "SaveAs" command
-		(*shift_commands)[1].name = is_editing && !hex_mode ? L"SaveAs" : L"";
+		(*shift_commands)[1].name = is_editing ? L"SaveAs" : L"";
 	}
 }
 
@@ -780,30 +807,77 @@ void FileEditor::draw_hex_view (const std::string &path, const std::wstring &ful
 
 	hex_shown = true;
 
-	// The file bytes are read from the disk while the hex view is shown
-	hex_view.ensure (full_path);
+	auto is_editing = get_is_editing ();
 
+	// The hex viewport top line of the file
 	auto hex_top = get_file_hex_top_line (full_path);
 
-	// The viewport is clamped to the hex lines of the file
-	*hex_top = max (*hex_top, 0);
-	*hex_top = min (*hex_top, max (0, hex_view.line_count () - area.height));
-
-	if (*get_is_editing ())
+	if (*is_editing)
 	{
-		// The hex editing is not implemented yet: the editing mode displays
-		// nothing
-		current_display->with_color (::Wenv::Display::Palette::Default_color);
-		current_display->print_line (area, L"", current_display->PF_ERASE_BACKGROUND);
+		// The editing mode edits the raw bytes of the file in memory: the
+		// content is serialized into its buffer and the table shows it
+		if (!hex_editing_active)
+		{
+			begin_hex_editing (file);
+		}
+
+		hex_view.set_buffer_source (file);
+		clamp_hex_cursor (file);
+
+		auto visible_height = max (area.height, 1);
+		auto cursor_line = (int) (max (hex_cursor, (std::int64_t) 0) / HexView::LINE_BYTES);
+
+		// The viewport follows the cursor: when the cursor is outside the
+		// visible portion, the viewport is shifted so that the cursor stands
+		// at the corresponding edge of it
+		if (cursor_line < *hex_top)
+		{
+			*hex_top = cursor_line;
+		}
+
+		if (cursor_line >= *hex_top + visible_height)
+		{
+			*hex_top = cursor_line - visible_height + 1;
+		}
+
+		*hex_top = max (*hex_top, 0);
+
+		// The cursor may stand past the end of the content in the text
+		// domain; the viewport still makes room for it
+		auto line_count = max (hex_view.line_count (), cursor_line + 1);
+		*hex_top = min (*hex_top, max (0, line_count - visible_height));
+
+		hex_view.draw (*current_display, area, *hex_top, file);
+
+		draw_hex_cursor (area, *hex_top, file);
 	}
 	else
 	{
-		hex_view.draw (*current_display, area, *hex_top, file);
-	}
+		// The viewing mode shows the same content the editing one works
+		// with: the edited in-memory bytes once the hex editing has begun,
+		// the original file bytes otherwise. The raw editing stays on, so
+		// toggling back to the editing mode keeps the content and the undo
+		// stack intact; leaving the hex view decodes the bytes back
+		if (hex_editing_active && file != nullptr)
+		{
+			hex_view.set_buffer_source (file);
+		}
+		else
+		{
+			hex_view.set_buffer_source (nullptr);
+			hex_view.ensure (full_path);
+		}
 
-	// The hex view has no text cursor of its own
-	current_display->is_cursor_visible = false;
-	current_display->is_cursor_overwrite = false;
+		// The viewport is clamped to the hex lines of the shown content
+		*hex_top = max (*hex_top, 0);
+		*hex_top = min (*hex_top, max (0, hex_view.line_count () - area.height));
+
+		hex_view.draw (*current_display, area, *hex_top, file);
+
+		// The hex view has no cursor of its own
+		current_display->is_cursor_visible = false;
+		current_display->is_cursor_overwrite = false;
+	}
 
 	// Update the status bar
 	auto status = get_status_bar ();
@@ -812,6 +886,849 @@ void FileEditor::draw_hex_view (const std::string &path, const std::wstring &ful
 		status->with_context (current_context)->redraw (path);
 	}
 }
+
+void FileEditor::begin_hex_editing (File *file)
+{
+	if (file == nullptr || hex_editing_active)
+	{
+		return;
+	}
+
+	// The undo operations of the text mode describe the text lines, not the
+	// raw bytes, so they cannot be applied over the content once it is
+	// edited byte by byte
+	drop_undo_keep_pending ();
+
+	file->begin_raw_editing ();
+
+	hex_editing_active = true;
+	hex_cursor = 0;
+	hex_cursor_text = false;
+	hex_cursor_digit = 0;
+
+	clamp_hex_cursor (file);
+}
+
+void FileEditor::end_hex_editing (File *file)
+{
+	if (file == nullptr || !hex_editing_active)
+	{
+		return;
+	}
+
+	// The undo operations of the byte-level edits cannot be applied to the
+	// text lines the content is decoded back into
+	drop_undo_keep_pending ();
+
+	file->end_raw_editing ();
+
+	hex_editing_active = false;
+
+	hex_view.set_buffer_source (nullptr);
+	hex_view.clear_selection ();
+
+	// The text cursor belonged to the line layout before the byte edits:
+	// keep it within the rebuilt content
+	clamp_positions_after_content_change ();
+}
+
+void FileEditor::drop_undo_keep_pending ()
+{
+	// The dropped operations cannot be undone anymore, but the edits they
+	// describe stay in the content: the file keeps counting as changed
+	bool pending = *get_pending_changes ();
+
+	undo_stack.clear ();
+	saved_undo_stack_size = pending ? -1 : 0;
+
+	update_pending_changes ();
+}
+
+void FileEditor::clamp_hex_cursor (File *file)
+{
+	if (file == nullptr)
+	{
+		hex_cursor = 0;
+		return;
+	}
+
+	hex_cursor = max (hex_cursor, (std::int64_t) 0);
+
+	auto size = (std::int64_t) file->raw_buffer ().size ();
+
+	if (!hex_cursor_text)
+	{
+		// The hex digits belong to the existing bytes only
+		hex_cursor = size == 0 ? 0 : min (hex_cursor, size - 1);
+		hex_cursor_digit = hex_cursor_digit == 0 ? 0 : 1;
+		return;
+	}
+
+	// The text domain may point past the end of the content to allow the
+	// input to pad it with zero bytes; the offsets inside the content are
+	// snapped to a character boundary
+	if (hex_cursor < size)
+	{
+		auto &raw = file->raw_buffer ();
+		auto code_page = file->get_code_page ();
+
+		if (code_page == 1200 || code_page == 1201)
+		{
+			hex_cursor -= hex_cursor % 2;
+		}
+		else if (code_page == 65001)
+		{
+			while (hex_cursor > 0 && hex_cursor < size
+				&& ((unsigned char) raw[(size_t) hex_cursor] & 0xC0) == 0x80)
+			{
+				hex_cursor--;
+			}
+		}
+	}
+}
+
+int FileEditor::hex_char_length (File *file, std::int64_t offset)
+{
+	if (file == nullptr)
+	{
+		return 1;
+	}
+
+	auto &raw = file->raw_buffer ();
+	auto size = (std::int64_t) raw.size ();
+
+	// Past the end every position holds a single padded byte
+	if (offset < 0 || offset >= size)
+	{
+		return 1;
+	}
+
+	auto code_page = file->get_code_page ();
+
+	if (code_page == 1200 || code_page == 1201)
+	{
+		// The utf-16 characters are aligned at the even byte boundaries
+		return offset + 1 < size ? 2 : 1;
+	}
+
+	if (code_page == 65001)
+	{
+		auto length = utf8_char_length (raw[(size_t) offset]);
+
+		return max (1, min (length, (int) (size - offset)));
+	}
+
+	return 1;
+}
+
+std::int64_t FileEditor::hex_prev_char (File *file, std::int64_t offset)
+{
+	offset = max (offset, (std::int64_t) 0);
+
+	if (file == nullptr || offset == 0)
+	{
+		return 0;
+	}
+
+	auto &raw = file->raw_buffer ();
+
+	// The positions past the end of the content hold no characters: the
+	// padding cell just before this one is the previous position
+	if (offset > (std::int64_t) raw.size ())
+	{
+		return offset - 1;
+	}
+
+	auto code_page = file->get_code_page ();
+
+	if (code_page == 1200 || code_page == 1201)
+	{
+		return max ((std::int64_t) 0, offset - 2);
+	}
+
+	auto previous = (std::int64_t) (offset - 1);
+
+	if (code_page == 65001)
+	{
+		// At most three continuation bytes may follow the lead byte
+		auto steps = 0;
+
+		while (previous > 0 && steps < 3
+			&& ((unsigned char) raw[(size_t) previous] & 0xC0) == 0x80)
+		{
+			previous--;
+			steps++;
+		}
+	}
+
+	return previous;
+}
+
+void FileEditor::move_hex_cursor_vertical (File *file, int delta)
+{
+	if (file == nullptr)
+	{
+		return;
+	}
+
+	auto line_bytes = HexView::LINE_BYTES;
+	auto line = hex_cursor / line_bytes;
+	auto within = hex_cursor % line_bytes;
+
+	// The movement stops at the first line rather than staying in place, so
+	// a page up from the lines next to it still reaches the top
+	auto new_line = max (line + delta, (std::int64_t) 0);
+
+	auto size = (std::int64_t) file->raw_buffer ().size ();
+	auto new_offset = new_line * line_bytes + within;
+
+	if (!hex_cursor_text)
+	{
+		// The hex cursor cannot leave the existing bytes
+		if (size == 0)
+		{
+			hex_cursor = 0;
+		}
+		else if (new_offset >= size)
+		{
+			hex_cursor = size - 1;
+		}
+		else
+		{
+			hex_cursor = new_offset;
+		}
+	}
+	else
+	{
+		// The text cursor may go past the end of the content, where the
+		// input pads it with zero bytes
+		hex_cursor = new_offset;
+	}
+}
+
+void FileEditor::move_hex_cursor_horizontal (File *file, int direction)
+{
+	if (file == nullptr)
+	{
+		return;
+	}
+
+	auto size = (std::int64_t) file->raw_buffer ().size ();
+	auto line_bytes = HexView::LINE_BYTES;
+	auto line = max (hex_cursor, (std::int64_t) 0) / line_bytes;
+	auto line_start = line * line_bytes;
+
+	// The number of the bytes the line holds
+	auto content_from = min (line_start, size);
+	auto line_bytes_here = (int) max ((std::int64_t) 0, min ((std::int64_t) line_bytes, size - content_from));
+
+	// The positions past the end of the content are the zero padding the
+	// input would create: they hold one placeholder cell each, so the
+	// cursor walks them byte by byte instead of looking for characters
+	if (hex_cursor_text && hex_cursor > size)
+	{
+		hex_cursor = max (size, hex_cursor + direction);
+		return;
+	}
+
+	if (direction > 0)
+	{
+		if (!hex_cursor_text)
+		{
+			// The high digit then the low one of the same byte
+			if (hex_cursor_digit == 0)
+			{
+				hex_cursor_digit = 1;
+				return;
+			}
+
+			auto within = (int) (hex_cursor - line_start);
+
+			// The next byte of the line
+			if (within + 1 < line_bytes_here)
+			{
+				hex_cursor++;
+				hex_cursor_digit = 0;
+				return;
+			}
+
+			// The text characters of the line follow its hex digits
+			hex_cursor_text = true;
+			hex_cursor = line_start;
+			return;
+		}
+
+		// The next text character: it may start in the following line when
+		// the character under the cursor crosses the line boundary
+		auto next = hex_cursor + hex_char_length (file, hex_cursor);
+
+		if (next < size)
+		{
+			hex_cursor = next;
+			return;
+		}
+
+		// The end of the content: the cursor stays just past it
+		hex_cursor = size;
+		return;
+	}
+
+	// The movement to the left
+	if (!hex_cursor_text)
+	{
+		// The low digit then the high one of the same byte
+		if (hex_cursor_digit == 1)
+		{
+			hex_cursor_digit = 0;
+			return;
+		}
+
+		auto within = (int) (hex_cursor - line_start);
+
+		if (within > 0)
+		{
+			hex_cursor--;
+			hex_cursor_digit = 1;
+			return;
+		}
+
+		// The previous line ends with its text characters
+		if (line > 0)
+		{
+			auto previous_start = line_start - line_bytes;
+			auto previous_bytes = (int) min ((std::int64_t) line_bytes, size - previous_start);
+
+			hex_cursor_text = true;
+			hex_cursor = previous_start + max (0, previous_bytes - 1);
+			clamp_hex_cursor (file);
+		}
+
+		return;
+	}
+
+	// The previous text character of the line
+	if (hex_cursor > line_start)
+	{
+		hex_cursor = hex_prev_char (file, hex_cursor);
+		return;
+	}
+
+	// The hex digits of the line precede its text characters
+	if (line_bytes_here > 0)
+	{
+		hex_cursor_text = false;
+		hex_cursor = line_start + line_bytes_here - 1;
+		hex_cursor_digit = 1;
+		return;
+	}
+
+	// An empty line past the end of the content: the cursor goes to the
+	// previous line
+	if (line > 0)
+	{
+		auto previous_start = line_start - line_bytes;
+		auto previous_bytes = (int) min ((std::int64_t) line_bytes, size - previous_start);
+
+		hex_cursor = previous_start + max (0, previous_bytes - 1);
+		hex_cursor_text = true;
+		clamp_hex_cursor (file);
+	}
+}
+
+void FileEditor::draw_hex_cursor (::Wenv::Display::Rect area, int hex_top, File *file)
+{
+	// The cursor cell is computed from the line it sits on and the column
+	// of its domain
+	auto line = (int) (max (hex_cursor, (std::int64_t) 0) / HexView::LINE_BYTES);
+	auto within = (int) (max (hex_cursor, (std::int64_t) 0) % HexView::LINE_BYTES);
+
+	auto x = hex_cursor_text
+		? hex_view.text_column_x (area.x) + within
+		: hex_view.hex_column_x (area.x) + HexView::hex_byte_column (within) + (hex_cursor_digit == 0 ? 0 : 1);
+
+	auto y = area.y + line - hex_top;
+
+	bool visible = x >= area.x && x < area.x + area.width
+		&& y >= area.y && y < area.y + area.height;
+
+	// There is no byte under the cursor in the hex domain of an empty file
+	if (!hex_cursor_text && (file == nullptr || file->raw_buffer ().empty ()))
+	{
+		visible = false;
+	}
+
+	current_display->is_cursor_visible = visible;
+	current_display->is_cursor_overwrite = !hex_cursor_text || *get_overwrite_mode ();
+
+	if (visible)
+	{
+		current_display->cursor_position = { x, y };
+	}
+}
+
+// The value of a typed hex digit key, or -1 for the others
+static int hex_digit_value (unsigned int key)
+{
+	if (key >= '0' && key <= '9')
+	{
+		return (int) (key - '0');
+	}
+
+	if (key >= 'a' && key <= 'f')
+	{
+		return (int) (key - 'a') + 10;
+	}
+
+	if (key >= 'A' && key <= 'F')
+	{
+		return (int) (key - 'A') + 10;
+	}
+
+	return -1;
+}
+
+// Encode the typed characters in the encoding of the file; the line breaks
+// become the newline bytes of the file
+static std::string encode_hex_text (File *file, const std::wstring &text)
+{
+	std::string bytes;
+	bool after_cr = false;
+
+	for (auto ch : text)
+	{
+		if (ch == L'\r')
+		{
+			bytes += file->newline;
+			after_cr = true;
+		}
+		else if (ch == L'\n')
+		{
+			if (!after_cr)
+			{
+				bytes += file->newline;
+			}
+
+			after_cr = false;
+		}
+		else
+		{
+			bytes += file->encode_text (std::wstring { ch });
+			after_cr = false;
+		}
+	}
+
+	return bytes;
+}
+
+void FileEditor::record_raw_undo (std::int64_t offset, std::string removed, std::string inserted)
+{
+	record_undo
+	({
+		.type = UndoType::raw,
+		.raw_offset = (std::uint64_t) max (offset, (std::int64_t) 0),
+		.raw_removed = std::move (removed),
+		.raw_inserted = std::move (inserted),
+		.raw_text = hex_cursor_text
+	});
+}
+
+void FileEditor::type_hex_digit (File *file, int digit)
+{
+	if (file == nullptr || !hex_editing_active || hex_cursor_text)
+	{
+		return;
+	}
+
+	auto &raw = file->raw_buffer ();
+
+	if (raw.empty ())
+	{
+		return;
+	}
+
+	auto offset = (size_t) min (max (hex_cursor, (std::int64_t) 0), (std::int64_t) raw.size () - 1);
+	auto old = (unsigned char) raw[offset];
+	auto value = (unsigned int) old;
+
+	// The high digit keeps the low nibble of the byte and vice versa
+	if (hex_cursor_digit == 0)
+	{
+		value = (value & 0x0F) | ((unsigned int) digit << 4);
+	}
+	else
+	{
+		value = (value & 0xF0) | (unsigned int) digit;
+	}
+
+	if (value != old)
+	{
+		auto inserted = std::string (1, (char) value);
+
+		raw[offset] = (char) value;
+
+		record_raw_undo ((std::int64_t) offset, std::string (1, (char) old), inserted);
+
+		hex_view.clear_selection ();
+	}
+
+	// The high digit gives way to the low one; the low digit advances to the
+	// next byte, wrapping from the end of a line to its beginning
+	auto size = (std::int64_t) raw.size ();
+
+	if (hex_cursor_digit == 0)
+	{
+		hex_cursor_digit = 1;
+		return;
+	}
+
+	if (hex_cursor + 1 < size)
+	{
+		hex_cursor++;
+		hex_cursor_digit = 0;
+	}
+	else
+	{
+		hex_cursor = size - 1;
+		hex_cursor_digit = 1;
+	}
+}
+
+bool FileEditor::insert_hex_text (File *file, const std::wstring &text)
+{
+	if (file == nullptr || !hex_editing_active || text.empty ())
+	{
+		return false;
+	}
+
+	auto bytes = encode_hex_text (file, text);
+
+	if (bytes.empty ())
+	{
+		return false;
+	}
+
+	auto &raw = file->raw_buffer ();
+	auto size = (std::int64_t) raw.size ();
+	auto offset = max (hex_cursor, (std::int64_t) 0);
+
+	auto insert_at = (size_t) min (offset, size);
+	auto code_page = file->get_code_page ();
+	auto utf16 = code_page == 1200 || code_page == 1201;
+
+	// The cursor past the end of the content pads it with zero bytes up to
+	// the place the input starts at; a Ucs-16 character also pads up to an
+	// even boundary, so the characters stay aligned
+	std::string inserted;
+
+	if (offset > size)
+	{
+		inserted.assign ((size_t) (offset - size), '\0');
+	}
+
+	if (utf16 && insert_at % 2 != 0)
+	{
+		inserted += '\0';
+	}
+
+	inserted += bytes;
+
+	raw.insert (insert_at, inserted);
+
+	record_raw_undo ((std::int64_t) insert_at, {}, inserted);
+
+	// The cursor stands just past the inserted text
+	hex_cursor = (std::int64_t) insert_at + (std::int64_t) inserted.size ();
+	hex_cursor_text = true;
+
+	clamp_hex_cursor (file);
+	hex_view.clear_selection ();
+
+	return true;
+}
+
+void FileEditor::type_hex_char (File *file, const std::wstring &text)
+{
+	if (file == nullptr || text.empty ())
+	{
+		return;
+	}
+
+	auto overwrite = get_overwrite_mode ();
+
+	// The insert mode, and every position past the end of the content,
+	// insert the characters
+	if (overwrite == nullptr || !*overwrite)
+	{
+		insert_hex_text (file, text);
+		return;
+	}
+
+	auto &raw = file->raw_buffer ();
+	auto size = (std::int64_t) raw.size ();
+	auto offset = max (hex_cursor, (std::int64_t) 0);
+
+	if (offset >= size)
+	{
+		insert_hex_text (file, text);
+		return;
+	}
+
+	auto bytes = encode_hex_text (file, text);
+
+	if (bytes.empty ())
+	{
+		return;
+	}
+
+	// The character under the cursor is replaced by the encoded input
+	auto length = hex_char_length (file, offset);
+	auto removed = raw.substr ((size_t) offset, (size_t) length);
+
+	raw.erase ((size_t) offset, (size_t) length);
+	raw.insert ((size_t) offset, bytes);
+
+	record_raw_undo (offset, removed, bytes);
+
+	hex_cursor = offset + (std::int64_t) bytes.size ();
+	hex_cursor_text = true;
+
+	clamp_hex_cursor (file);
+	hex_view.clear_selection ();
+}
+
+bool FileEditor::hex_backspace (File *file)
+{
+	if (file == nullptr || !hex_editing_active || !hex_cursor_text)
+	{
+		return false;
+	}
+
+	auto &raw = file->raw_buffer ();
+	auto size = (std::int64_t) raw.size ();
+
+	// The cursor in the padding past the end of the content simply moves
+	// back over the empty place
+	if (hex_cursor > size)
+	{
+		hex_cursor--;
+		clamp_hex_cursor (file);
+		return true;
+	}
+
+	if (hex_cursor <= 0 || raw.empty ())
+	{
+		return false;
+	}
+
+	auto offset = min (hex_cursor, size);
+	auto previous = hex_prev_char (file, offset);
+
+	if (previous >= offset)
+	{
+		return false;
+	}
+
+	auto removed = raw.substr ((size_t) previous, (size_t) (offset - previous));
+
+	raw.erase ((size_t) previous, (size_t) (offset - previous));
+
+	record_raw_undo (previous, removed, {});
+
+	hex_cursor = previous;
+	hex_cursor_text = true;
+
+	clamp_hex_cursor (file);
+	hex_view.clear_selection ();
+
+	return true;
+}
+
+bool FileEditor::hex_delete (File *file)
+{
+	if (file == nullptr || !hex_editing_active || !hex_cursor_text)
+	{
+		return false;
+	}
+
+	auto &raw = file->raw_buffer ();
+	auto size = (std::int64_t) raw.size ();
+	auto offset = max (hex_cursor, (std::int64_t) 0);
+
+	if (offset >= size)
+	{
+		return false;
+	}
+
+	auto length = hex_char_length (file, offset);
+	auto removed = raw.substr ((size_t) offset, (size_t) length);
+
+	raw.erase ((size_t) offset, (size_t) length);
+
+	record_raw_undo (offset, removed, {});
+
+	clamp_hex_cursor (file);
+	hex_view.clear_selection ();
+
+	return true;
+}
+
+// Declared here, defined with the other text input helpers below
+static bool typed_chars (unsigned int key, int modifiers, wchar_t *chars, int *converted);
+
+bool FileEditor::handle_hex_edit_key (File *file, ::Wenv::Display::Rect area, unsigned int key, int modifiers)
+{
+	if (file == nullptr)
+	{
+		return false;
+	}
+
+	// The modifier flags of the control and the alt keys (see
+	// Window::current_mods)
+	constexpr int ctrl = 1;
+	constexpr int alt = 4;
+
+	// The undo applies and drops the last byte-level operation
+	if ((modifiers & ctrl) && key == 'Z')
+	{
+		int unused_line = 0;
+		int unused_pos = 0;
+
+		if (!undo_last (&unused_line, &unused_pos))
+		{
+			return false;
+		}
+
+		clamp_hex_cursor (file);
+		return true;
+	}
+
+	auto line_bytes = HexView::LINE_BYTES;
+	auto size = (std::int64_t) file->raw_buffer ().size ();
+	auto line_start = (max (hex_cursor, (std::int64_t) 0) / line_bytes) * line_bytes;
+	auto line_bytes_here = (int) max ((std::int64_t) 0, min ((std::int64_t) line_bytes, size - line_start));
+
+	if (key == VK_UP)
+	{
+		move_hex_cursor_vertical (file, -1);
+	}
+	else if (key == VK_DOWN)
+	{
+		move_hex_cursor_vertical (file, 1);
+	}
+	else if (key == VK_LEFT)
+	{
+		move_hex_cursor_horizontal (file, -1);
+	}
+	else if (key == VK_RIGHT)
+	{
+		move_hex_cursor_horizontal (file, 1);
+	}
+	else if (key == VK_PRIOR)
+	{
+		move_hex_cursor_vertical (file, -max (area.height, 1));
+	}
+	else if (key == VK_NEXT)
+	{
+		move_hex_cursor_vertical (file, max (area.height, 1));
+	}
+	else if (key == VK_HOME)
+	{
+		hex_cursor = (modifiers & ctrl) ? 0 : line_start;
+		hex_cursor_digit = 0;
+	}
+	else if (key == VK_END)
+	{
+		if (modifiers & ctrl)
+		{
+			// The very end of the content: the last byte in the hex domain,
+			// the place just past the content in the text one
+			hex_cursor = hex_cursor_text ? size : max (size - 1, (std::int64_t) 0);
+			hex_cursor_digit = 1;
+		}
+		else if (line_bytes_here > 0)
+		{
+			// The last character of the line: its start in the text domain
+			hex_cursor = line_start + line_bytes_here - 1;
+			hex_cursor_digit = 1;
+		}
+		else if (hex_cursor_text && line_start > 0)
+		{
+			// An empty line past the end of the content ends at its own
+			// start, which is the zero padding position
+			hex_cursor = line_start;
+		}
+	}
+	else if (key == VK_INSERT)
+	{
+		// The insert key switches the text input between the insert and the
+		// overwrite modes; the hex digits are always overwritten
+		if (!hex_cursor_text)
+		{
+			return false;
+		}
+
+		auto overwrite = get_overwrite_mode ();
+
+		*overwrite = !*overwrite;
+	}
+	else if (key == VK_BACK)
+	{
+		if (!hex_cursor_text)
+		{
+			return false;
+		}
+
+		if (!hex_backspace (file))
+		{
+			return false;
+		}
+	}
+	else if (key == VK_DELETE)
+	{
+		if (!hex_cursor_text)
+		{
+			return false;
+		}
+
+		if (!hex_delete (file))
+		{
+			return false;
+		}
+	}
+	else if (!hex_cursor_text)
+	{
+		// The hex domain takes the hex digits only; every other key is
+		// consumed without changing anything
+		auto digit = (modifiers & (ctrl | alt)) ? -1 : hex_digit_value (key);
+
+		if (digit >= 0)
+		{
+			type_hex_digit (file, digit);
+		}
+
+		return true;
+	}
+	else
+	{
+		// The text domain takes the typed characters
+		wchar_t chars[8] = {};
+		auto converted = 0;
+
+		if (!typed_chars (key, modifiers, chars, &converted))
+		{
+			// The keys producing no text are ignored in the text domain too
+			return true;
+		}
+
+		type_hex_char (file, std::wstring { chars, (size_t) converted });
+	}
+
+	// The offsets are clamped to the content bounds during the next draw
+	clamp_hex_cursor (file);
+
+	return true;
+}
+
 
 std::int64_t FileEditor::hex_mouse_offset (bool text_domain, ::Wenv::Display::Rect area, int hex_top, ::Wenv::Display::Pos position)
 {
@@ -850,8 +1767,8 @@ bool FileEditor::handle_click (::Wenv::Display::Rect client_area, ::Wenv::Displa
 		return false;
 	}
 
-	// The hex view has no cursor: the mouse only makes the selections in
-	// its columns
+	// The hex view mouse makes the selections in its columns; in the editing
+	// mode the press also places the byte cursor
 	if (*get_file_hex_mode (full_path))
 	{
 		auto hex_top = get_file_hex_top_line (full_path);
@@ -884,9 +1801,20 @@ bool FileEditor::handle_click (::Wenv::Display::Rect client_area, ::Wenv::Displa
 
 		if (in_column)
 		{
+			auto offset = (std::int64_t) (*hex_top + position.y) * HexView::LINE_BYTES + byte;
+
 			// The pressed byte (the character it belongs to in the text
 			// domain) becomes the selection the following drag extends
-			hex_view.begin_selection (text_domain, (std::int64_t) (*hex_top + position.y) * HexView::LINE_BYTES + byte, code_page);
+			hex_view.begin_selection (text_domain, offset, code_page);
+
+			// In the editing mode the press also places the hex cursor
+			if (*get_is_editing ())
+			{
+				hex_cursor = offset;
+				hex_cursor_text = text_domain;
+				hex_cursor_digit = 0;
+				clamp_hex_cursor (file);
+			}
 		}
 
 		redraw_all (*get_focused_path ());
@@ -1020,10 +1948,28 @@ bool FileEditor::handle_keydown (unsigned int key, int modifiers)
 		return true;
 	}
 
-	// The hex view mode: the keys scroll the viewport the way the text
-	// viewing mode does, there is no cursor to move
+	// The hex view mode: the editing one moves the byte cursor and edits the
+	// raw content, the viewing one only scrolls the viewport the way the
+	// text viewing mode does
 	if (*get_file_hex_mode (full_path))
 	{
+		if (*is_editing)
+		{
+			auto file = get_file ();
+
+			if (!handle_hex_edit_key (file, area, key, modifiers))
+			{
+				return false;
+			}
+
+			// The byte edits change the unsaved changes flag of the context
+			update_pending_changes ();
+
+			redraw_all (path);
+
+			return true;
+		}
+
 		auto hex_top = get_file_hex_top_line (full_path);
 
 		if (key == VK_UP)
@@ -2752,6 +3698,10 @@ bool FileEditor::undo_last (int *cursor_line, int *cursor_pos)
 	{
 		apply_undo_replace (op, cursor_line, cursor_pos);
 	}
+	else if (op.type == UndoType::raw)
+	{
+		apply_undo_raw (op, cursor_line, cursor_pos);
+	}
 	else
 	{
 		apply_undo_remove (op, cursor_line, cursor_pos);
@@ -2822,6 +3772,37 @@ void FileEditor::discard_changes ()
 	}
 
 	update_pending_changes ();
+}
+
+void FileEditor::apply_undo_raw (const UndoOperation &op, int *cursor_line, int *cursor_pos)
+{
+	auto file = get_file ();
+
+	if (file == nullptr || !file->is_raw_editing ())
+	{
+		return;
+	}
+
+	auto &raw = file->raw_buffer ();
+	auto offset = (size_t) min (op.raw_offset, (std::uint64_t) raw.size ());
+
+	// The bytes the edit has inserted go away, the replaced ones come back
+	auto inserted_length = min (op.raw_inserted.size (), raw.size () - offset);
+	raw.erase (offset, inserted_length);
+	raw.insert (offset, op.raw_removed);
+
+	// The hex cursor returns to the place of the operation, in the domain
+	// it was made in
+	hex_cursor = (std::int64_t) offset;
+	hex_cursor_text = op.raw_text;
+	hex_cursor_digit = 0;
+
+	// The text coordinates are not used by the hex editing, but the caller
+	// expects them to be set
+	*cursor_line = 0;
+	*cursor_pos = 0;
+
+	hex_view.clear_selection ();
 }
 
 void FileEditor::apply_undo_insert (const UndoOperation &op, int *cursor_line, int *cursor_pos)
@@ -3094,7 +4075,7 @@ void FileEditor::switch_encoding (int code_page)
 
 	// The selection positions are in the previous byte coordinates
 	clear_selection ();
-	clamp_positions_after_encoding_change ();
+	clamp_positions_after_content_change ();
 
 	auto path = get_focused_path ();
 
@@ -3138,7 +4119,7 @@ void FileEditor::change_encoding (int code_page)
 
 	// The selection positions are in the old byte coordinates
 	clear_selection ();
-	clamp_positions_after_encoding_change ();
+	clamp_positions_after_content_change ();
 
 	// The encoding is not stored yet: if the file is closed without saving,
 	// the encoding on disk stays the original one
@@ -3186,7 +4167,7 @@ void FileEditor::clamp_viewport (File *file, int *top, int *left, int visible_wi
 	*left = max (*left, 0);
 }
 
-void FileEditor::clamp_positions_after_encoding_change ()
+void FileEditor::clamp_positions_after_content_change ()
 {
 	auto file = get_file ();
 	auto full_path = get_full_path ();

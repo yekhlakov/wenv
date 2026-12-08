@@ -50,9 +50,11 @@ void editor_switch_encoding (::Wenv::Display::Display *display, int code_page);
 void editor_change_encoding (::Wenv::Display::Display *display, int code_page);
 
 // The kind of the undo operation: removing a text range (reverting an
-// insertion), inserting text back (reverting a removal) or putting the
+// insertion), inserting text back (reverting a removal), putting the
 // original text back in place of the inserted one (reverting a replacement)
-enum class UndoType { remove, insert, replace };
+// or putting a range of the raw file bytes back (reverting a byte-level
+// edit of the hex mode)
+enum class UndoType { remove, insert, replace, raw };
 
 // A single undo operation: the action that reverts one editing input
 struct UndoOperation
@@ -76,6 +78,15 @@ struct UndoOperation
 	// The replace operation: text holds the text inserted in the place and
 	// removed the original text it has replaced; neither spans several lines
 	std::string removed;
+
+	// The raw operation: the byte offset in the file content, the bytes the
+	// edit has replaced and the bytes it has put in their place; either
+	// string may be empty, and their lengths may differ. The text domain
+	// flag restores the column of the hex cursor the edit was made in
+	std::uint64_t raw_offset = 0;
+	std::string raw_removed;
+	std::string raw_inserted;
+	bool raw_text = false;
 };
 
 // A range of the selected file characters: from (start_line, start_pos)
@@ -115,9 +126,9 @@ class FileEditor : public App
 	// view keeps only its own ones
 	void update_func_menu (bool is_editing, bool hex_mode);
 
-	// Draw the hex view of the file: the table of the raw file bytes, or
-	// nothing while the (yet unimplemented) hex editing is on. Updates the
-	// status bar as well
+	// Draw the hex view of the file: the table of the raw file bytes, with
+	// the byte cursor while the editing mode is on. Updates the status bar
+	// as well
 	void draw_hex_view (const std::string &path, const std::wstring &full_path, ::Wenv::Display::Rect area, File *file);
 
 	// The file byte offset the given position of the hex view points at for
@@ -125,6 +136,71 @@ class FileEditor : public App
 	// the domain, clamped into it, so a drag that has left the area keeps
 	// selecting the edge bytes
 	std::int64_t hex_mouse_offset (bool text_domain, ::Wenv::Display::Rect area, int hex_top, ::Wenv::Display::Pos position);
+
+	// Start the hex editing over the given file: the current content is
+	// serialized into the raw buffer of the file, which becomes the
+	// authoritative content. The undo stack of the other mode is dropped,
+	// since its operations describe the text lines and not the bytes
+	void begin_hex_editing (File *file);
+
+	// Stop the hex editing: the raw buffer is decoded back into the text
+	// lines and the undo operations of the byte-level edits are dropped
+	void end_hex_editing (File *file);
+
+	// Drop the undo stack, keeping the unsaved changes state it implies
+	void drop_undo_keep_pending ();
+
+	// Keep the hex cursor within the content bounds of the given file and
+	// snap it to a character boundary in the text domain (an even byte for
+	// the Ucs-16 content, the lead byte of the utf-8 sequence otherwise)
+	void clamp_hex_cursor (File *file);
+
+	// The byte length of the character starting at the given offset of the
+	// raw content in the encoding of the given file; one for a position
+	// past the end of the content
+	int hex_char_length (File *file, std::int64_t offset);
+
+	// The start of the character just before the given offset, or the
+	// offset itself at the beginning of the content
+	std::int64_t hex_prev_char (File *file, std::int64_t offset);
+
+	// Move the hex cursor by the given number of lines, keeping its domain,
+	// digit and the byte within the line
+	void move_hex_cursor_vertical (File *file, int delta);
+
+	// Move the hex cursor by one cell in the combined order of the hex and
+	// the text domains of a line: the hex digits first, the text characters
+	// following them
+	void move_hex_cursor_horizontal (File *file, int direction);
+
+	// The key handling of the hex editing mode; false when the key is not
+	// a cursor movement and changes nothing
+	bool handle_hex_edit_key (File *file, ::Wenv::Display::Rect area, unsigned int key, int modifiers);
+
+	// Put the given nibble value (0..15) into the hex digit under the hex
+	// cursor and advance to the next digit
+	void type_hex_digit (File *file, int digit);
+
+	// Insert the given characters at the hex cursor in the text domain,
+	// padding the content with zero bytes when the cursor is past its end;
+	// false when there is nothing to insert
+	bool insert_hex_text (File *file, const std::wstring &text);
+
+	// Put the character under the hex cursor in the text domain: the
+	// overwrite mode replaces the character, the insert mode puts the
+	// characters before it
+	void type_hex_char (File *file, const std::wstring &text);
+
+	// Remove the character before the hex cursor / under it in the text
+	// domain; false when there is nothing to remove
+	bool hex_backspace (File *file);
+	bool hex_delete (File *file);
+
+	// Record a byte-level undo operation
+	void record_raw_undo (std::int64_t offset, std::string removed, std::string inserted);
+
+	// Draw the hex cursor at the position it has in the given viewport
+	void draw_hex_cursor (::Wenv::Display::Rect area, int hex_top, File *file);
 
 	// The hex view selection to the windows clipboard: the contiguous hex
 	// digits of the selected bytes, or the characters they decode to; false
@@ -147,9 +223,9 @@ class FileEditor : public App
 	// reopening the file uses it. Only called once the encoding is on disk
 	void store_encoding ();
 
-	// Keep the cursor and the viewport within the content after its encoding
-	// has been changed, and snap the cursor to a character boundary
-	void clamp_positions_after_encoding_change ();
+	// Keep the cursor and the viewport within the content after its layout
+	// has changed, and snap the cursor to a character boundary
+	void clamp_positions_after_content_change ();
 
 	int * get_file_top_line (const std::wstring &full_path);
 	int * get_file_left_column (const std::wstring &full_path);
@@ -225,12 +301,25 @@ protected:
 	void move_word_right (int *cursor_line, int *cursor_pos);
 
 	// The hex view of the current file: reads the file bytes from disk
-	// while the hex mode is on
+	// while the hex mode is on, or from the raw buffer of the file while
+	// the hex editing is on
 	HexView hex_view;
 
 	// True while the last redraw has shown the hex view: switching between
 	// the views drops the selection of the other one
 	bool hex_shown = false;
+
+	// True while the hex editing is on: the raw buffer of the file is the
+	// authoritative content and the hex table shows it with the cursor
+	bool hex_editing_active = false;
+
+	// The hex editing cursor: the domain (the text column when true), the
+	// byte offset in the raw content and the hex digit within the byte (0
+	// for the high one). The offset may point past the end of the content
+	// in the text domain, where the input pads it with zero bytes
+	bool hex_cursor_text = false;
+	int hex_cursor_digit = 0;
+	std::int64_t hex_cursor = 0;
 
 	// The undo stack of the current editing session: the operations that
 	// revert the inputs made so far, the most recent last
@@ -264,6 +353,7 @@ protected:
 	void apply_undo_insert (const UndoOperation &op, int *cursor_line, int *cursor_pos);
 	void apply_undo_remove (const UndoOperation &op, int *cursor_line, int *cursor_pos);
 	void apply_undo_replace (const UndoOperation &op, int *cursor_line, int *cursor_pos);
+	void apply_undo_raw (const UndoOperation &op, int *cursor_line, int *cursor_pos);
 
 	// The selected character ranges of the file; the keyboard and the mouse
 	// manipulate the first one of the list

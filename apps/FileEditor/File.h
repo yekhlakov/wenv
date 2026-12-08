@@ -114,6 +114,12 @@ class File
 	// The tab width longest_expanded was measured with
 	int measured_tab_width = 4;
 
+	// While the raw (hex) editing is on, the exact bytes kept in raw_data
+	// are the authoritative content of the file and the lines above are
+	// only a stale representation of it
+	bool raw_editing = false;
+	std::string raw_data;
+
 public:
 	std::list<FileLine> lines;
 	std::size_t longest_expanded = 0;
@@ -132,8 +138,25 @@ public:
 
 	bool is_loaded () const { return handle != INVALID_HANDLE_VALUE || fully_loaded; }
 	bool is_fully_loaded () const { return fully_loaded; }
-	std::uint64_t get_file_size () const { return total_size; }
+	std::uint64_t get_file_size () const { return raw_editing ? raw_data.size () : total_size; }
 	FileEncoding get_encoding () const { return encoding; }
+
+	// Start the raw (hex) editing: the current content is serialized into
+	// the byte buffer, which becomes the authoritative content until the
+	// editing ends
+	void begin_raw_editing ();
+
+	// End the raw editing: the text lines are rebuilt from the edited bytes
+	void end_raw_editing ();
+	bool is_raw_editing () const { return raw_editing; }
+
+	// The byte buffer the raw editing works with
+	std::string & raw_buffer () { return raw_data; }
+	const std::string & raw_buffer () const { return raw_data; }
+
+	// Encode the given text in the encoding of the file, for the byte-level
+	// (hex) editor; characters the encoding cannot represent become '?'
+	std::string encode_text (const std::wstring &text) const;
 
 	// The code page that represents the encoding: 65001 for UTF-8, 1200/1201
 	// for the little/big endian UTF-16, -1 for binary and the Windows code
@@ -187,6 +210,10 @@ private:
 	// Serialize the loaded lines in the current encoding, including the BOM
 	// the file is saved with
 	std::string serialize_content () const;
+
+	// Rebuild the lines from the exact bytes of the whole file in the
+	// current encoding, detecting the BOM of it
+	void rebuild_from_source (std::string source);
 
 	// Determine the newline of the file from the beginning of its content
 	void detect_newline (const std::string &raw);

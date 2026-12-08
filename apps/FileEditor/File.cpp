@@ -691,6 +691,76 @@ bool File::set_encoding_value (int code_page)
 	return true;
 }
 
+void File::begin_raw_editing ()
+{
+	if (raw_editing)
+	{
+		return;
+	}
+
+	// The current content is serialized into the byte buffer, which becomes
+	// the authoritative content while the raw editing is on
+	load_all ();
+	raw_data = serialize_content ();
+	raw_editing = true;
+}
+
+void File::end_raw_editing ()
+{
+	if (!raw_editing)
+	{
+		return;
+	}
+
+	// The edited bytes are decoded back into the text lines; the raw buffer
+	// is dropped and the file size follows the edited content
+	auto source = std::move (raw_data);
+	auto size = source.size ();
+
+	raw_data.clear ();
+	raw_editing = false;
+
+	rebuild_from_source (std::move (source));
+
+	total_size = size;
+}
+
+std::string File::encode_text (const std::wstring &text) const
+{
+	if (text.empty ())
+	{
+		return {};
+	}
+
+	// The text input is encoded in the same encoding the file is saved with
+	if (encoding == FileEncoding::utf16)
+	{
+		return wide_to_utf16 (text, utf16_be);
+	}
+
+	if (encoding == FileEncoding::binary)
+	{
+		// A binary character is a single byte; the one that does not fit
+		// into a byte becomes the question mark, as the lossy conversion
+		// of the other encodings does
+		std::string raw;
+
+		for (auto ch : text)
+		{
+			raw += (char) (ch <= 0xFF ? ch : L'?');
+		}
+
+		return raw;
+	}
+
+	if (encoding == FileEncoding::utf8)
+	{
+		return encode_multibyte (text, CP_UTF8);
+	}
+
+	return encode_multibyte (text, (UINT) encoding_code_page);
+}
+
 std::string File::serialize_content () const
 {
 	// The lines are kept as UTF-8 by the editor; they are joined with their
@@ -739,6 +809,96 @@ bool File::change_encoding (int code_page)
 	if (code_page == -1 || !is_supported_code_page (code_page))
 	{
 		return false;
+	}
+
+	// While the raw editing is on, the byte buffer is the content and the
+	// text lines are stale: the buffer is decoded and encoded as a whole
+	if (raw_editing)
+	{
+		auto was_utf8 = encoding == FileEncoding::utf8;
+		auto old_bom_offset = bom_offset;
+
+		// The payload without the byte order mark the raw content starts
+		// with
+		std::string payload = raw_data;
+
+		if (encoding == FileEncoding::utf8 && bom_offset > 0
+			&& payload.size () >= 3
+			&& (unsigned char) payload[0] == 0xEF
+			&& (unsigned char) payload[1] == 0xBB
+			&& (unsigned char) payload[2] == 0xBF)
+		{
+			payload.erase (0, 3);
+		}
+		else if (encoding == FileEncoding::utf16 && payload.size () >= 2
+			&& (((unsigned char) payload[0] == 0xFF && (unsigned char) payload[1] == 0xFE)
+				|| ((unsigned char) payload[0] == 0xFE && (unsigned char) payload[1] == 0xFF)))
+		{
+			payload.erase (0, 2);
+		}
+
+		// The current bytes decoded to text in the current encoding
+		std::wstring wide;
+
+		if (encoding == FileEncoding::binary)
+		{
+			for (auto byte : payload)
+			{
+				wide += (wchar_t) (unsigned char) byte;
+			}
+		}
+		else if (encoding == FileEncoding::utf16)
+		{
+			wide = utf16_to_wide (payload, utf16_be);
+		}
+		else
+		{
+			auto cp = encoding == FileEncoding::utf8 ? CP_UTF8 : (UINT) encoding_code_page;
+			wide = decode_multibyte (payload, cp);
+		}
+
+		// The text encoded in the selected encoding, with the byte order
+		// mark the encoding is saved with
+		std::string content;
+
+		if (code_page == 1200 || code_page == 1201)
+		{
+			content = code_page == 1201 ? std::string { "\xFE\xFF" } : std::string { "\xFF\xFE" };
+			content += wide_to_utf16 (wide, code_page == 1201);
+		}
+		else
+		{
+			content = encode_multibyte (wide, (UINT) code_page);
+		}
+
+		set_encoding_value (code_page);
+
+		if (encoding == FileEncoding::utf8)
+		{
+			bom_offset = was_utf8 ? old_bom_offset : 0;
+
+			if (bom_offset > 0)
+			{
+				content = std::string { "\xEF\xBB\xBF" } + content;
+			}
+		}
+		else if (encoding == FileEncoding::utf16)
+		{
+			bom_offset = 2;
+		}
+		else
+		{
+			bom_offset = 0;
+		}
+
+		raw_data = std::move (content);
+		total_size = raw_data.size ();
+
+		// The decoded lines follow the converted content, even though the
+		// hex editing keeps working with the bytes
+		rebuild_from_source (raw_data);
+
+		return true;
 	}
 
 	// The BOM the UTF-8 content is saved with must not change because of the
@@ -828,15 +988,25 @@ bool File::reinterpret_encoding (int code_page, bool encode_current_content)
 
 	if (encode_current_content)
 	{
-		encoding = old_encoding;
-		utf16_be = old_utf16_be;
-		encoding_code_page = old_code_page;
-		bom_offset = old_bom_offset;
+		if (raw_editing)
+		{
+			// The raw buffer already holds the bytes of the current
+			// content in the current encoding
+			source = raw_data;
+			set_encoding_value (code_page);
+		}
+		else
+		{
+			encoding = old_encoding;
+			utf16_be = old_utf16_be;
+			encoding_code_page = old_code_page;
+			bom_offset = old_bom_offset;
 
-		load_all ();
-		source = serialize_content ();
+			load_all ();
+			source = serialize_content ();
 
-		set_encoding_value (code_page);
+			set_encoding_value (code_page);
+		}
 	}
 	else
 	{
@@ -887,6 +1057,22 @@ bool File::reinterpret_encoding (int code_page, bool encode_current_content)
 		}
 	}
 
+	// The new source is decoded into the UTF-8 representation the editor uses
+	if (raw_editing)
+	{
+		// The same bytes are interpreted in the new encoding, so the raw
+		// buffer keeps them; only the decoded lines and the BOM change
+		raw_data = source;
+		total_size = source.size ();
+	}
+
+	rebuild_from_source (std::move (source));
+
+	return true;
+}
+
+void File::rebuild_from_source (std::string source)
+{
 	// The BOM is stripped only when it belongs to the selected encoding; a
 	// code page or the binary mode keeps every byte as data
 	bom_offset = 0;
@@ -918,7 +1104,7 @@ bool File::reinterpret_encoding (int code_page, bool encode_current_content)
 		}
 	}
 
-	// The new source is decoded into the UTF-8 representation the editor uses
+	// The source is decoded into the UTF-8 representation the editor uses
 	std::string utf8;
 
 	if (encoding == FileEncoding::binary)
@@ -963,8 +1149,6 @@ bool File::reinterpret_encoding (int code_page, bool encode_current_content)
 
 	fully_loaded = true;
 	bytes_read = source.size ();
-
-	return true;
 }
 
 void File::detect_newline (const std::string &raw)
@@ -1151,18 +1335,27 @@ static bool write_content (const std::wstring &path, const std::string &content)
 
 bool File::save ()
 {
-	// The whole content is needed for the reconstruction
-	load_all ();
+	// The content that is written: the edited raw bytes while the raw
+	// editing is on, the serialized lines otherwise
+	std::string content;
 
-	// The content is written in the encoding the file was opened with
-	auto content = serialize_content ();
+	if (raw_editing)
+	{
+		content = raw_data;
+	}
+	else
+	{
+		// The whole content is needed for the reconstruction
+		load_all ();
+		content = serialize_content ();
+	}
 
 	if (!write_content (path, content))
 	{
 		return false;
 	}
 
-	// The file on disk now matches the loaded content
+	// The file on disk now matches the current content
 	total_size = content.size ();
 
 	return true;
@@ -1170,12 +1363,22 @@ bool File::save ()
 
 bool File::save_as (const std::wstring &new_path)
 {
-	// The whole content is needed for the reconstruction
-	load_all ();
-
 	// The content is written in the encoding the file was opened with; the
 	// file this object works with is left alone
-	return write_content (new_path, serialize_content ());
+	std::string content;
+
+	if (raw_editing)
+	{
+		content = raw_data;
+	}
+	else
+	{
+		// The whole content is needed for the reconstruction
+		load_all ();
+		content = serialize_content ();
+	}
+
+	return write_content (new_path, content);
 }
 
 }

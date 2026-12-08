@@ -12,8 +12,9 @@ class File;
 
 // The hex view of the file viewer/editor: a table of fixed-size byte lines
 // with the address, the hex dump and the text columns. The bytes are read
-// directly from the file on disk, so the table always shows the original
-// byte representation of the file however the text mode interprets them
+// from the file on disk in the viewing mode and from the in-memory buffer of
+// the file in the editing one, so the table always shows the raw byte
+// representation of the content however the text mode interprets it
 class HexView
 {
 	// The file the handle is opened for; empty while the handle is closed
@@ -24,6 +25,14 @@ class HexView
 	// The size of the opened file; the addresses and the line count are
 	// counted against it
 	std::uint64_t size = 0;
+
+	// The file whose in-memory byte buffer supplies the bytes while the hex
+	// editing is on; null while the bytes are read from the disk handle
+	File *buffer_source = nullptr;
+
+	// The number of bytes the table shows: the edited buffer when it is
+	// present, the size of the disk file otherwise
+	std::uint64_t byte_size () const;
 
 	// The selection made with the mouse in one of the columns: the domain
 	// (the text or the hex one) and the byte range it covers. The text
@@ -62,13 +71,17 @@ public:
 	// Close the handle and forget the file
 	void close ();
 
+	// Use the raw buffer of the given file as the source of the bytes, or
+	// return to reading the file from disk when the argument is null
+	void set_buffer_source (File *file) { buffer_source = file; }
+
 	// Make sure the handle is open for the given file: the handle is
 	// reopened whenever the path differs from the remembered one
 	void ensure (const std::wstring &new_path);
 
 	// The number of the hex lines of the file: the whole lines plus the
 	// partial one at the end, if any
-	int line_count () const { return (int) ((size + LINE_BYTES - 1) / LINE_BYTES); }
+	int line_count () const { return (int) ((byte_size () + LINE_BYTES - 1) / LINE_BYTES); }
 
 	// The width of the address column: the number of characters the byte
 	// offset of the last line takes, at least one

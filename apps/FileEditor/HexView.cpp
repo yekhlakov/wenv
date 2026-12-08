@@ -243,6 +243,11 @@ void HexView::ensure (const std::wstring &new_path)
 	size = (std::uint64_t) file_size.QuadPart;
 }
 
+std::uint64_t HexView::byte_size () const
+{
+	return buffer_source != nullptr ? buffer_source->raw_buffer ().size () : size;
+}
+
 void HexView::close ()
 {
 	if (handle != INVALID_HANDLE_VALUE)
@@ -253,12 +258,14 @@ void HexView::close ()
 	handle = INVALID_HANDLE_VALUE;
 	path.clear ();
 	size = 0;
+	buffer_source = nullptr;
 }
 
 int HexView::address_width () const
 {
 	// The offset of the last hex line of the file (an empty file has none)
-	auto last = size == 0 ? 0 : (size - 1) / LINE_BYTES * LINE_BYTES;
+	auto total = byte_size ();
+	auto last = total == 0 ? 0 : (total - 1) / LINE_BYTES * LINE_BYTES;
 
 	auto width = 1;
 
@@ -280,6 +287,27 @@ std::string HexView::read_bytes (int line, int count)
 
 std::string HexView::read_range (std::uint64_t from, std::uint64_t to)
 {
+	// The edited content comes from the in-memory buffer with no disk reads
+	if (buffer_source != nullptr)
+	{
+		auto &raw = buffer_source->raw_buffer ();
+		auto total = (std::uint64_t) raw.size ();
+
+		if (from >= total)
+		{
+			return {};
+		}
+
+		to = min (to, total);
+
+		if (to <= from)
+		{
+			return {};
+		}
+
+		return raw.substr ((size_t) from, (size_t) (to - from));
+	}
+
 	std::string bytes;
 
 	if (handle == INVALID_HANDLE_VALUE || from >= size)
@@ -323,19 +351,21 @@ std::string HexView::read_range (std::uint64_t from, std::uint64_t to)
 
 bool HexView::resolve_selection (std::int64_t offset, bool text_domain, int code_page, std::uint64_t &from, std::uint64_t &to)
 {
+	auto total = byte_size ();
+
 	// A file without bytes has nothing to select
-	if (handle == INVALID_HANDLE_VALUE || size == 0)
+	if (total == 0)
 	{
 		return false;
 	}
 
 	// The offset is kept within the file: the drags and the presses past
 	// its end select its last character
-	auto place = (std::uint64_t) max ((std::int64_t) 0, min (offset, (std::int64_t) size - 1));
+	auto place = (std::uint64_t) max ((std::int64_t) 0, min (offset, (std::int64_t) total - 1));
 
 	// The hex domain selects whole bytes
 	from = place;
-	to = min (place + 1, size);
+	to = min (place + 1, total);
 
 	if (!text_domain)
 	{
@@ -348,7 +378,7 @@ bool HexView::resolve_selection (std::int64_t offset, bool text_domain, int code
 		// Every utf-16 character takes the byte pair it starts at: an odd
 		// byte is the second half of the pair before it
 		from = place - place % 2;
-		to = min (from + 2, size);
+		to = min (from + 2, total);
 
 		return true;
 	}
@@ -378,7 +408,7 @@ bool HexView::resolve_selection (std::int64_t offset, bool text_domain, int code
 		auto head = read_range (lead, lead + 1);
 		auto length = head.empty () ? 1 : utf8_char_length (head[0]);
 
-		to = min (lead + length, size);
+		to = min (lead + length, total);
 
 		return true;
 	}
