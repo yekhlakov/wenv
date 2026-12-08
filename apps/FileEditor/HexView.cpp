@@ -19,6 +19,16 @@ static bool is_printable (wchar_t ch)
 	return ch >= L' ' && ch != 0x7F && (ch < 0xD800 || ch > 0xDFFF);
 }
 
+// The same check for the characters a byte maps onto directly (the binary
+// bytes and the raw utf-16 code units): the c1 control range (0x80-0x9f)
+// joins the non-printable ones, for the fonts render those characters
+// unpredictably (as blank boxes or terminal blocks), which reads as the
+// selection holes and leftovers
+static bool is_raw_printable (wchar_t ch)
+{
+	return is_printable (ch) && !(ch >= 0x80 && ch < 0xA0);
+}
+
 // True when the byte is a utf-8 continuation byte (10xxxxxx)
 static bool is_utf8_continuation (char byte)
 {
@@ -95,7 +105,7 @@ static std::wstring hex_line_text (const std::string &page, size_t base, int lin
 				ch = code_page == 1201 ? (wchar_t) ((lo << 8) | hi) : (wchar_t) ((hi << 8) | lo);
 			}
 
-			if (!is_printable (ch))
+			if (!is_raw_printable (ch))
 			{
 				ch = L'.';
 			}
@@ -140,7 +150,7 @@ static std::wstring hex_line_text (const std::string &page, size_t base, int lin
 				}
 			}
 
-			if (!is_printable (ch))
+			if (!is_raw_printable (ch))
 			{
 				ch = L'.';
 			}
@@ -159,10 +169,14 @@ static std::wstring hex_line_text (const std::string &page, size_t base, int lin
 		// are); a byte the code page cannot decode alone (the lead byte of
 		// a double-byte pair) shows the placeholder
 		auto ch = L'.';
+		auto raw = false;
 
 		if (code_page < 0)
 		{
+			// The binary content: the byte maps onto its own codepoint, the
+			// c1 controls among them
 			ch = (wchar_t) (unsigned char) page[base + i];
+			raw = true;
 		}
 		else
 		{
@@ -174,7 +188,7 @@ static std::wstring hex_line_text (const std::string &page, size_t base, int lin
 			}
 		}
 
-		if (!is_printable (ch))
+		if (!(raw ? is_raw_printable (ch) : is_printable (ch)))
 		{
 			ch = L'.';
 		}
