@@ -426,6 +426,10 @@ int file_line_raw_pos (File *file, int line, int display_pos, int tab_width)
 File::File (const std::wstring &file_path, ::Wenv::Context *persistent_context)
 	: path { file_path }
 {
+	// The colorizer of the file follows its extension; the content of a file
+	// with no registered extension stays uncolored
+	colorizer = Colorizers::colorizer_for_path (path);
+
 	handle = CreateFileW (
 		path.c_str (),
 		GENERIC_READ,
@@ -570,6 +574,8 @@ File::File (const std::wstring &file_path, ::Wenv::Context *persistent_context)
 			handle = INVALID_HANDLE_VALUE;
 		}
 
+		reset_colorization ();
+
 		return;
 	}
 
@@ -626,6 +632,129 @@ File::File (const std::wstring &file_path, ::Wenv::Context *persistent_context)
 	for (auto &l : lines)
 	{
 		measure (l);
+	}
+
+	reset_colorization ();
+}
+
+void File::colorize_line (FileLine &line, const Colorizers::ColorRange *previous_range)
+{
+	line.ranges.clear ();
+
+	if (colorizer != nullptr)
+	{
+		line.ranges = colorizer->colorize (line.raw_data, previous_range);
+	}
+}
+
+void File::colorize_lines (std::size_t start)
+{
+	auto it = lines.begin ();
+	std::advance (it, min (start, lines.size ()));
+
+	for (; it != lines.end (); ++it)
+	{
+		// A trailing line that is still being read is colorized only once
+		// the rest of it has been loaded: the colorizer follows the lines
+		// in the order of the file
+		if (fully_loaded || !it->newline.empty ())
+		{
+			// The last range of the previous line tells whether a range
+			// continues onto this one
+			const Colorizers::ColorRange *previous_range = nullptr;
+
+			if (it != lines.begin ())
+			{
+				auto &previous_ranges = std::prev (it)->ranges;
+
+				if (!previous_ranges.empty ())
+				{
+					previous_range = &previous_ranges.back ();
+				}
+			}
+
+			colorize_line (*it, previous_range);
+		}
+	}
+}
+
+void File::reset_colorization ()
+{
+	if (colorizer != nullptr)
+	{
+		colorizer->reset ();
+	}
+
+	colorize_lines (0);
+}
+
+// Whether two ranges leave the following line with the same colorization: the
+// continuation flag, the type and the color are all the next line depends on
+static bool same_range_tail (const Colorizers::ColorRange &a, const Colorizers::ColorRange &b)
+{
+	return a.continues_to_next == b.continues_to_next
+		&& a.type == b.type
+		&& a.color == b.color;
+}
+
+void File::recolorize_from (int line, int stable_from)
+{
+	if (colorizer == nullptr || line < 0 || line >= (int) lines.size ())
+	{
+		return;
+	}
+
+	// A caller that does not name the first unchanged line marks them all as
+	// rewritten: the recoloring then stops at the first line keeping its tail
+	if (stable_from < line)
+	{
+		stable_from = line;
+	}
+
+	auto it = lines.begin ();
+	std::advance (it, line);
+
+	// The tail the line preceding the recolored one leaves for it
+	const Colorizers::ColorRange *previous_range = nullptr;
+
+	if (it != lines.begin ())
+	{
+		auto &previous_ranges = std::prev (it)->ranges;
+
+		if (!previous_ranges.empty ())
+		{
+			previous_range = &previous_ranges.back ();
+		}
+	}
+
+	for (auto index = line; it != lines.end (); ++it, ++index)
+	{
+		// The tail of the line as it was colorized before the edit
+		auto had_tail = !it->ranges.empty ();
+		Colorizers::ColorRange old_tail;
+
+		if (had_tail)
+		{
+			old_tail = it->ranges.back ();
+		}
+
+		colorize_line (*it, previous_range);
+
+		auto has_tail = !it->ranges.empty ();
+
+		// The next line depends only on the tail of this one, so the
+		// recolorization stops as soon as the tail stays the same
+		auto unchanged = had_tail == has_tail
+			&& (!has_tail || same_range_tail (old_tail, it->ranges.back ()));
+
+		previous_range = has_tail ? &it->ranges.back () : nullptr;
+
+		// The lines the edit inserted or rewrote whole have to reach the
+		// first line whose previous colorization is still meaningful
+		if (index >= stable_from && unchanged)
+		{
+			break;
+		}
 	}
 }
 
@@ -957,6 +1086,9 @@ bool File::change_encoding (int code_page)
 		measure (line);
 	}
 
+	// The transcoded text is colorized again by the colorizer of the file
+	reset_colorization ();
+
 	return true;
 }
 
@@ -1149,6 +1281,8 @@ void File::rebuild_from_source (std::string source)
 
 	fully_loaded = true;
 	bytes_read = source.size ();
+
+	reset_colorization ();
 }
 
 void File::detect_newline (const std::string &raw)
@@ -1295,6 +1429,10 @@ void File::load_more ()
 		CloseHandle (handle);
 		handle = INVALID_HANDLE_VALUE;
 	}
+
+	// The new lines reach the colorizer in file order; the trailing line is
+	// colorized now only when the whole file has been read
+	colorize_lines ((std::size_t) new_start);
 }
 
 void File::load_all ()

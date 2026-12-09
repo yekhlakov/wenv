@@ -142,6 +142,7 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClInclude Include="apps\App.h" />
+    <ClInclude Include="apps\FileEditor\Colorizer.h" />
     <ClInclude Include="apps\FileEditor\File.h" />
     <ClInclude Include="apps\FileEditor\FileEditor.h" />
     <ClInclude Include="apps\FileEditor\FileEditorStatusBar.h" />
@@ -172,6 +173,7 @@
     <ClInclude Include="display\Window.h" />
   </ItemGroup>
   <ItemGroup>
+    <ClCompile Include="apps\FileEditor\Colorizer.cpp" />
     <ClCompile Include="apps\FileEditor\File.cpp" />
     <ClCompile Include="apps\FileEditor\FileEditor.cpp" />
     <ClCompile Include="apps\FileEditor\FileEditorStatusBar.cpp" />

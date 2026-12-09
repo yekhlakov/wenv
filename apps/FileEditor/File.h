@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 #include "../../Types.h"
+#include "Colorizer.h"
 
 namespace Wenv::Apps
 {
@@ -18,6 +19,10 @@ struct FileLine
 	// "\\n"); empty for the last line when the file does not end with a
 	// newline
 	std::string newline;
+
+	// The color ranges the colorizer of the file assigned to the line; empty
+	// when the file has no colorizer for its extension
+	std::vector<Colorizers::ColorRange> ranges;
 };
 
 // The encoding a file was opened with. It is detected from the first bytes of
@@ -120,6 +125,22 @@ class File
 	bool raw_editing = false;
 	std::string raw_data;
 
+	// The colorizer selected for the extension of the file; null when the
+	// extension has none
+	Colorizers::Colorizer * colorizer = nullptr;
+
+	// Give the given line its color ranges; the line is fed to the colorizer
+	// in the order the lines are loaded, together with the last range of the
+	// previous line so a range spanning the line break can be continued
+	void colorize_line (FileLine &line, const Colorizers::ColorRange *previous_range);
+
+	// Feed the lines starting from the given index; the trailing line that is
+	// still being read is skipped, so every line reaches the colorizer whole
+	void colorize_lines (std::size_t start);
+
+	// Restart the colorizer and colorize the whole loaded content
+	void reset_colorization ();
+
 public:
 	std::list<FileLine> lines;
 	std::size_t longest_expanded = 0;
@@ -168,6 +189,14 @@ public:
 	// Expand the line with the current tab width and widen longest_expanded
 	// accordingly; must be called after the line content has changed
 	void measure (const FileLine &line);
+
+	// Colorize the given line again after an edit and keep colorizing the
+	// following lines while the last range of a line changes: the next line
+	// depends only on that range of the previous one. The lines before
+	// stable_from were inserted or rewritten whole by the edit, so their
+	// previous ranges cannot be trusted; the first line at or after it that
+	// keeps its last range unchanged ends the recoloring
+	void recolorize_from (int line, int stable_from = -1);
 
 	// Widen longest_expanded to the given tab width, re-measuring the loaded
 	// content when the width differs from the one it was measured with

@@ -12,6 +12,7 @@
 #include "../apps/FileManager/FileInfoShort.h"
 #include "../apps/FileManager/FileListSelectedFiles.h"
 
+#include "../apps/FileEditor/Colorizer.h"
 #include "../apps/FileEditor/File.h"
 #include "../apps/FileEditor/FileEditor.h"
 #include "../apps/FileEditor/FileEditorStatusBar.h"
@@ -329,6 +330,9 @@ static int dim_color (int color)
 
 void Window::initialize ()
 {
+    // The colorizers of the file editor are selected by the file extension
+    ::Wenv::Apps::Colorizers::initialize ();
+
     // Palette
 	/*
     current_palette->colors.push_back ({ 0x000070aa, 0, 0, 0x000070aa }); // default

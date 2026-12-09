@@ -9,6 +9,7 @@
 #include "../../maxy/strings.h"
 #include "../../Context.h"
 #include "../FuncMenu/FuncMenu.h"
+#include "Colorizer.h"
 #include "File.h"
 #include "FileEditor.h"
 
@@ -300,6 +301,52 @@ static bool pos_less (int line_a, int pos_a, int line_b, int pos_b)
 	return line_a != line_b ? line_a < line_b : pos_a < pos_b;
 }
 
+// Overdraw the characters of the given line covered by the color ranges with
+// the colors the colorizer assigned to them; the characters outside the ranges
+// keep the default color. The ranges keep the byte positions of the raw line,
+// so they are converted to the display columns of the tab-expanded one. The
+// default color is restored before returning
+static void draw_color_ranges (
+	::Wenv::Display::Display *display,
+	const ::Wenv::Display::Rect &area,
+	int row_y,
+	int left,
+	File *file,
+	int line,
+	const std::wstring &expanded,
+	const std::vector<Colorizers::ColorRange> &ranges,
+	int tab_width)
+{
+	for (const auto &range : ranges)
+	{
+		if (range.length <= 0)
+		{
+			continue;
+		}
+
+		// The visible part of the range in the display columns of the line
+		auto from = file_line_display_pos (file, line, range.start, tab_width);
+		auto to = file_line_display_pos (file, line, range.start + range.length, tab_width);
+
+		from = max (from, left);
+		to = min (to, left + area.width);
+		to = min (to, (int) expanded.size ());
+
+		if (to <= from)
+		{
+			continue;
+		}
+
+		display->with_color (range.color);
+
+		::Wenv::Display::Rect band { area.x + from - left, row_y, to - from, 1 };
+
+		display->print_line (band, expanded.substr (from, to - from), display->PF_TOP | display->PF_LEFT);
+	}
+
+	display->with_color (::Wenv::Display::Palette::Default_color);
+}
+
 // Overdraw the characters of the given line covered by the selected range
 // with the selected color variant of each character color: the text keeps
 // its default color, the tab arrows and the trailing space dots keep their
@@ -584,11 +631,13 @@ void FileEditor::redraw (const std::string &path)
 
 		std::wstring expanded;
 		std::vector<std::pair<int, int>> tab_spans;
+		const std::vector<Colorizers::ColorRange> *ranges = nullptr;
 		if (ln < (int) file->lines.size ())
 		{
 			auto result = expand_tabs (it->raw_data, tab_width);
 			expanded = std::move (result.first);
 			tab_spans = std::move (result.second);
+			ranges = &it->ranges;
 			++it;
 		}
 
@@ -612,6 +661,13 @@ void FileEditor::redraw (const std::string &path)
 			s,
 			current_display->PF_TOP | current_display->PF_LEFT | current_display->PF_ERASE_BACKGROUND
 		);
+
+		// The colorized ranges are drawn over the default-colored text; the
+		// text mode only draws them, the hex view shows the raw bytes instead
+		if (ranges != nullptr)
+		{
+			draw_color_ranges (current_display, area, r.y, *left, file, ln - 1, expanded, *ranges, tab_width);
+		}
 
 		bool drew_dark = false;
 
@@ -2895,6 +2951,9 @@ bool FileEditor::insert_typed_char (unsigned int key, int modifiers, int *cursor
 		// The edited line may have become the longest one
 		file->measure (*it);
 
+		// The replaced characters may have changed how the line is colored
+		file->recolorize_from (replace_line);
+
 		// The undo puts the replaced characters back in place of the inserted
 		// ones
 		record_undo
@@ -2923,6 +2982,10 @@ bool FileEditor::insert_typed_char (unsigned int key, int modifiers, int *cursor
 			? min (*cursor_pos, file_line_length (file, *cursor_line))
 			: file_line_length (file, old_size - 1);
 	}
+
+	// The first line the insertion touches: the cursor line, or the first of
+	// the empty lines appended when the cursor is past the end of file
+	auto recolor_line = min (*cursor_line, old_size);
 
 	// The cursor past the end of file: empty lines are appended so that the
 	// cursor line exists and is the last of them
@@ -3001,6 +3064,10 @@ bool FileEditor::insert_typed_char (unsigned int key, int modifiers, int *cursor
 		.end_pos = *cursor_pos
 	});
 
+	// The split lines and the typed text may have changed the coloring; the
+	// line after the last typed one is the first one the edit did not touch
+	file->recolorize_from (recolor_line, *cursor_line + 1);
+
 	return true;
 }
 
@@ -3052,6 +3119,9 @@ bool FileEditor::backspace_at_cursor (int *cursor_line, int *cursor_pos)
 			.text = "\n"
 		});
 
+		// The merged line and the line after it may be colored differently
+		file->recolorize_from (*cursor_line, *cursor_line + 1);
+
 		return true;
 	}
 
@@ -3076,6 +3146,9 @@ bool FileEditor::backspace_at_cursor (int *cursor_line, int *cursor_pos)
 		.pos = start,
 		.text = removed
 	});
+
+	// The rest of the line may have changed how it is colored
+	file->recolorize_from (*cursor_line);
 
 	return true;
 }
@@ -3111,6 +3184,9 @@ bool FileEditor::delete_at_cursor (int *cursor_line, int *cursor_pos)
 			.text = removed
 		});
 
+		// The rest of the line may have changed how it is colored
+		file->recolorize_from (*cursor_line);
+
 		return true;
 	}
 
@@ -3139,6 +3215,9 @@ bool FileEditor::delete_at_cursor (int *cursor_line, int *cursor_pos)
 			.pos = pos,
 			.text = "\n"
 		});
+
+		// The merged line and the line after it may be colored differently
+		file->recolorize_from (*cursor_line, *cursor_line + 1);
 
 		return true;
 	}
@@ -3421,6 +3500,10 @@ bool FileEditor::insert_text (const std::string &utf8, int *cursor_line, int *cu
 			: file_line_length (file, old_size - 1);
 	}
 
+	// The first line the insertion touches: the cursor line, or the first of
+	// the empty lines appended when the cursor is past the end of file
+	auto recolor_line = min (*cursor_line, old_size);
+
 	// The cursor past the end of file: empty lines are appended so that
 	// the cursor line exists and is the last of them
 	if (*cursor_line >= (int) file->lines.size ())
@@ -3504,6 +3587,10 @@ bool FileEditor::insert_text (const std::string &utf8, int *cursor_line, int *cu
 		.end_pos = *cursor_pos
 	});
 
+	// The inserted text and the split lines may have changed the coloring;
+	// the line after the last pasted one is the first one the edit did not touch
+	file->recolorize_from (recolor_line, *cursor_line + 1);
+
 	return true;
 }
 
@@ -3582,6 +3669,10 @@ bool FileEditor::delete_selection (int *cursor_line, int *cursor_pos)
 		.pos = start_pos,
 		.text = removed
 	});
+
+	// The merged line may be colored differently; after a range spanning
+	// several lines the line following it is the first one still trustworthy
+	file->recolorize_from (start_line, start_line == end_line ? start_line : start_line + 1);
 
 	return true;
 }
@@ -3676,6 +3767,9 @@ bool FileEditor::replace_selection (unsigned int key, int modifiers, int *cursor
 		.text = inserted,
 		.removed = removed
 	});
+
+	// The replaced characters may have changed how the line is colored
+	file->recolorize_from (line);
 
 	return true;
 }
@@ -3869,6 +3963,10 @@ void FileEditor::apply_undo_insert (const UndoOperation &op, int *cursor_line, i
 	// The cursor is placed just past the inserted text
 	*cursor_line = end_line;
 	*cursor_pos = end_pos;
+
+	// The inserted lines and the split line may be colored differently; the
+	// line after the last inserted one is the first one the undo did not touch
+	file->recolorize_from (op.line, *cursor_line + 1);
 }
 
 void FileEditor::apply_undo_remove (const UndoOperation &op, int *cursor_line, int *cursor_pos)
@@ -3913,6 +4011,10 @@ void FileEditor::apply_undo_remove (const UndoOperation &op, int *cursor_line, i
 	// The cursor is placed at the beginning of the removed range
 	*cursor_line = start_line;
 	*cursor_pos = start_pos;
+
+	// The merged line may be colored differently; after a range spanning
+	// several lines the following line is the first one still trustworthy
+	file->recolorize_from (start_line, start_line == end_line ? start_line : start_line + 1);
 }
 
 void FileEditor::apply_undo_replace (const UndoOperation &op, int *cursor_line, int *cursor_pos)
@@ -3939,6 +4041,9 @@ void FileEditor::apply_undo_replace (const UndoOperation &op, int *cursor_line, 
 	// The cursor is placed at the beginning of the replacement
 	*cursor_line = op.line;
 	*cursor_pos = (int) place;
+
+	// The replaced characters may have changed how the line is colored
+	file->recolorize_from (op.line);
 }
 
 void FileEditor::save_changes ()
