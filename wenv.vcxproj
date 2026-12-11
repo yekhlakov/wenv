@@ -1,4 +1,4 @@
-<?xml version="1.0" encoding="utf-8"?>
+﻿<?xml version="1.0" encoding="utf-8"?>
 <Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ItemGroup Label="ProjectConfigurations">
     <ProjectConfiguration Include="Debug|Win32">
@@ -143,6 +143,8 @@
   <ItemGroup>
     <ClInclude Include="apps\App.h" />
     <ClInclude Include="apps\FileEditor\Colorizer.h" />
+    <ClInclude Include="apps\FileEditor\Colorizers\JsonColorizer.h" />
+    <ClInclude Include="apps\FileEditor\Colorizers\XmlColorizer.h" />
     <ClInclude Include="apps\FileEditor\File.h" />
     <ClInclude Include="apps\FileEditor\FileEditor.h" />
     <ClInclude Include="apps\FileEditor\FileEditorStatusBar.h" />
@@ -174,6 +176,8 @@
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="apps\FileEditor\Colorizer.cpp" />
+    <ClCompile Include="apps\FileEditor\Colorizers\JsonColorizer.cpp" />
+    <ClCompile Include="apps\FileEditor\Colorizers\XmlColorizer.cpp" />
     <ClCompile Include="apps\FileEditor\File.cpp" />
     <ClCompile Include="apps\FileEditor\FileEditor.cpp" />
     <ClCompile Include="apps\FileEditor\FileEditorStatusBar.cpp" />

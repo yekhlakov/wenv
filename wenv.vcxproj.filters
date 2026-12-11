@@ -81,6 +81,12 @@
     <ClInclude Include="apps\FileEditor\Colorizer.h">
       <Filter>Файлы заголовков</Filter>
     </ClInclude>
+    <ClInclude Include="apps\FileEditor\Colorizers\JsonColorizer.h">
+      <Filter>����� ����������</Filter>
+    </ClInclude>
+    <ClInclude Include="apps\FileEditor\Colorizers\XmlColorizer.h">
+      <Filter>Файлы заголовков</Filter>
+    </ClInclude>
     <ClInclude Include="apps\FileEditor\FileEditorStatusBar.h">
       <Filter>Файлы заголовков</Filter>
     </ClInclude>
@@ -156,6 +162,12 @@
       <Filter>Исходные файлы</Filter>
     </ClCompile>
     <ClCompile Include="apps\FileEditor\Colorizer.cpp">
+      <Filter>Исходные файлы</Filter>
+    </ClCompile>
+    <ClCompile Include="apps\FileEditor\Colorizers\JsonColorizer.cpp">
+      <Filter>��室�� 䠩��</Filter>
+    </ClCompile>
+    <ClCompile Include="apps\FileEditor\Colorizers\XmlColorizer.cpp">
       <Filter>Исходные файлы</Filter>
     </ClCompile>
     <ClCompile Include="apps\FileEditor\FileEditor.cpp">

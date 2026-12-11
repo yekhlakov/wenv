@@ -7,6 +7,8 @@
 #include <vector>
 #include "../../display/Palette.h"
 #include "Colorizer.h"
+#include "Colorizers/JsonColorizer.h"
+#include "Colorizers/XmlColorizer.h"
 
 namespace Wenv::Apps::Colorizers
 {
@@ -166,6 +168,20 @@ void initialize ()
 	for (auto extension : { L".txt", L".log", L".md", L".cpp", L".h" })
 	{
 		colorizers.emplace (extension, std::make_unique<DummyColorizer> ());
+	}
+
+	// The JSON files use the real JSON colorizer
+	colorizers.emplace (L".json", std::make_unique<JsonColorizer> ());
+
+	// The XML files and the popular formats built on XML
+	for (auto extension : {
+		L".xml", L".axml", L".vcxproj", L".vcproj", L".csproj", L".vbproj",
+		L".fsproj", L".props", L".targets", L".filters", L".user", L".nuspec",
+		L".resx", L".xaml", L".manifest", L".appxmanifest", L".config",
+		L".xsd", L".xsl", L".xslt", L".wsdl", L".svg", L".plist", L".iml",
+		L".rss", L".atom", L".pom" })
+	{
+		colorizers.emplace (extension, std::make_unique<XmlColorizer> ());
 	}
 }
 

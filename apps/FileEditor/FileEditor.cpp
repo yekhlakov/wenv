@@ -301,6 +301,47 @@ static bool pos_less (int line_a, int pos_a, int line_b, int pos_b)
 	return line_a != line_b ? line_a < line_b : pos_a < pos_b;
 }
 
+// Advance a raw byte cursor and its matching display column to the target raw
+// byte offset. The display column follows the same tab/UTF-8 rules as the tab
+// expansion: a tab advances to the next tab stop and a UTF-8 sequence advances
+// by one wchar (or two for a non-BMP code point)
+static void advance_display_col (const std::string &raw, int tab_width, int &raw_cursor, int &display_col, int target_raw)
+{
+	auto raw_len = (int) raw.size ();
+	auto target = min (target_raw, raw_len);
+
+	while (raw_cursor < target)
+	{
+		auto c = (unsigned char) raw[raw_cursor];
+
+		if (c == '\t')
+		{
+			display_col += tab_width - (display_col % tab_width);
+			raw_cursor++;
+		}
+		else
+		{
+			auto step = utf8_char_length ((char) c);
+
+			if (raw_cursor + step > raw_len)
+			{
+				step = raw_len - raw_cursor;
+			}
+
+			// BMP code points produce one wchar; non-BMP produce a surrogate pair
+			display_col += c >= 0xF0 ? 2 : 1;
+			raw_cursor += step;
+		}
+	}
+
+	// Positions beyond the raw line end occupy one cell each
+	if (target_raw > raw_len)
+	{
+		display_col += target_raw - max (raw_cursor, raw_len);
+		raw_cursor = target_raw;
+	}
+}
+
 // Overdraw the characters of the given line covered by the color ranges with
 // the colors the colorizer assigned to them; the characters outside the ranges
 // keep the default color. The ranges keep the byte positions of the raw line,
@@ -311,12 +352,14 @@ static void draw_color_ranges (
 	const ::Wenv::Display::Rect &area,
 	int row_y,
 	int left,
-	File *file,
-	int line,
+	const std::string &raw,
 	const std::wstring &expanded,
 	const std::vector<Colorizers::ColorRange> &ranges,
 	int tab_width)
 {
+	int raw_cursor = 0;
+	int display_col = 0;
+
 	for (const auto &range : ranges)
 	{
 		if (range.length <= 0)
@@ -325,8 +368,17 @@ static void draw_color_ranges (
 		}
 
 		// The visible part of the range in the display columns of the line
-		auto from = file_line_display_pos (file, line, range.start, tab_width);
-		auto to = file_line_display_pos (file, line, range.start + range.length, tab_width);
+		advance_display_col (raw, tab_width, raw_cursor, display_col, range.start);
+		auto from = display_col;
+		advance_display_col (raw, tab_width, raw_cursor, display_col, range.start + range.length);
+		auto to = display_col;
+
+		// The ranges are in order: once a range starts past the visible window
+		// the rest of them are past it too
+		if (from >= left + area.width)
+		{
+			break;
+		}
 
 		from = max (from, left);
 		to = min (to, left + area.width);
@@ -632,8 +684,10 @@ void FileEditor::redraw (const std::string &path)
 		std::wstring expanded;
 		std::vector<std::pair<int, int>> tab_spans;
 		const std::vector<Colorizers::ColorRange> *ranges = nullptr;
+		const std::string *raw_data = nullptr;
 		if (ln < (int) file->lines.size ())
 		{
+			raw_data = &it->raw_data;
 			auto result = expand_tabs (it->raw_data, tab_width);
 			expanded = std::move (result.first);
 			tab_spans = std::move (result.second);
@@ -664,9 +718,9 @@ void FileEditor::redraw (const std::string &path)
 
 		// The colorized ranges are drawn over the default-colored text; the
 		// text mode only draws them, the hex view shows the raw bytes instead
-		if (ranges != nullptr)
+		if (ranges != nullptr && raw_data != nullptr)
 		{
-			draw_color_ranges (current_display, area, r.y, *left, file, ln - 1, expanded, *ranges, tab_width);
+			draw_color_ranges (current_display, area, r.y, *left, *raw_data, expanded, *ranges, tab_width);
 		}
 
 		bool drew_dark = false;
