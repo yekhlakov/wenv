@@ -141,7 +141,7 @@ void toggle_quick_search (::Wenv::Display::Display *display, ::Wenv::Context *pa
 		return;
 	}
 
-	// A repeated Ctrl+F hides the popup
+	// A repeated Ctrl+F or Alt+S hides the popup
 	if (display->current_modal == modal)
 	{
 		display->close_modal ();
@@ -260,7 +260,9 @@ void QuickSearch::redraw (const std::string &path)
 	print_quick_search_text (*current_display, own_area, 0, 0, L"Search: ");
 
 	// The input box is framed as "[ text ]"; the visible slice shifts so the
-	// cursor always stays inside it
+	// cursor always stays inside it. The box is drawn in the regular default
+	// color, so it stands out against the highlighted popup background and the
+	// text cursor (drawn in the default foreground color) stays visible
 	auto inner_width = layout.input_width - 4;
 
 	if (inner_width >= 1)
@@ -269,6 +271,7 @@ void QuickSearch::redraw (const std::string &path)
 		auto visible_length = (std::min) (inner_width, (std::max) (0, (int) input->size () - visible_begin));
 		auto visible = input->substr ((size_t) visible_begin, (size_t) visible_length);
 
+		current_display->with_color (::Wenv::Display::Palette::Default_color);
 		print_quick_search_text
 		(
 			*current_display,
@@ -288,6 +291,10 @@ void QuickSearch::redraw (const std::string &path)
 
 	current_display->is_cursor_visible = true;
 	current_display->is_cursor_overwrite = false;
+
+	// The checkbox and the result counter belong to the highlighted popup
+	// background, not to the input box
+	current_display->with_color (::Wenv::Display::Palette::Default_color, ::Wenv::Display::Palette::Variant_highlight);
 
 	if (layout.checkbox_width > 0)
 	{
@@ -326,8 +333,7 @@ bool QuickSearch::run_search ()
 
 	auto input = get_input ();
 
-	// An empty input is not a search pattern: nothing happens
-	if (input == nullptr || input->empty ())
+	if (input == nullptr)
 	{
 		return false;
 	}
@@ -341,9 +347,11 @@ bool QuickSearch::run_search ()
 	}
 
 	auto case_insensitive = get_case_insensitive ();
+
+	// An empty input matches nothing and drops the previous selection; an
+	// invalid regex leaves the panel, the selection and the result alone
 	auto count = apply_file_list_quick_search (panel, *input, *case_insensitive);
 
-	// An invalid regex leaves the panel, the selection and the result alone
 	if (count < 0)
 	{
 		return false;
@@ -393,8 +401,13 @@ bool QuickSearch::handle_keydown (unsigned int key, int modifiers)
 		*fresh = false;
 	}
 
-	// Ctrl+F toggles the popup off; Esc and Enter close it and are consumed
-	if (key == 'F' && (modifiers & 1) && !(modifiers & 4))
+	// Ctrl+F and Alt+S toggle the popup off; Esc and Enter close it and are
+	// consumed
+	if
+	(
+		(key == 'F' && (modifiers & 1) && !(modifiers & 4)) ||
+		(key == 'S' && (modifiers & 4) && !(modifiers & 1))
+	)
 	{
 		current_display->close_modal ();
 		return true;
@@ -414,10 +427,16 @@ bool QuickSearch::handle_keydown (unsigned int key, int modifiers)
 
 	if (key == VK_BACK && is_fresh)
 	{
-		input->clear ();
-		*cursor = 0;
-		run_search ();
-		refresh_popup ();
+		// The first backspace empties the whole prefilled input; an input
+		// that is already empty leaves the current search results alone
+		if (!input->empty ())
+		{
+			input->clear ();
+			*cursor = 0;
+			run_search ();
+			refresh_popup ();
+		}
+
 		return true;
 	}
 	else if (key == VK_LEFT)
@@ -494,8 +513,14 @@ bool QuickSearch::handle_click (::Wenv::Display::Rect client_area, ::Wenv::Displ
 		*case_insensitive = !*case_insensitive;
 
 		// The case flag changes which entries match, so the search is applied
-		// again with the current input
-		run_search ();
+		// again with the current input; an empty input has no search to redo
+		auto input = get_input ();
+
+		if (input != nullptr && !input->empty ())
+		{
+			run_search ();
+		}
+
 		refresh_popup ();
 		return true;
 	}

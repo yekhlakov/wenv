@@ -6,9 +6,9 @@
 namespace Wenv::Apps
 {
 
-// Toggle the quicksearch popup of the given file list panel: the first call
-// shows it over the top of the panel (an empty input and the case-insensitive
-// checkbox checked), a repeated call closes it
+// Toggle the quicksearch popup of the given file list panel (Ctrl+F or Alt+S):
+// the first call shows it over the top of the panel (an empty input and the
+// case-insensitive checkbox checked), a repeated call closes it
 void toggle_quick_search (::Wenv::Display::Display *display, ::Wenv::Context *panel);
 
 // The quicksearch popup content: the single-line client area holds the

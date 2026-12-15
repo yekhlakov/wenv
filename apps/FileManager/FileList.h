@@ -105,8 +105,9 @@ void set_file_list_sort_mode (::Wenv::Context *c, int sort_mode);
 // Apply the quicksearch regex to the given file list panel: every matching
 // entry (files and directories, except the parent entries) becomes the
 // selection, the first match is highlighted and the panel is redrawn. An
-// empty or invalid pattern changes nothing. Returns the number of matches, or
-// -1 when the pattern is empty or does not compile
+// empty pattern matches nothing and clears the selection; an invalid one
+// changes nothing. Returns the number of matches, or -1 when the pattern does
+// not compile
 int apply_file_list_quick_search (::Wenv::Context *c, const std::wstring &pattern, bool case_insensitive);
 
 class FileList : public App

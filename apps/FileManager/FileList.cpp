@@ -528,7 +528,7 @@ static std::unique_ptr<std::wregex> make_file_regex (const std::wstring &pattern
 // selection, the first match is highlighted and the panel is redrawn
 int apply_file_list_quick_search (::Wenv::Context *c, const std::wstring &pattern, bool case_insensitive)
 {
-	if (c == nullptr || pattern.empty ())
+	if (c == nullptr)
 	{
 		return -1;
 	}
@@ -541,6 +541,18 @@ int apply_file_list_quick_search (::Wenv::Context *c, const std::wstring &patter
 		return -1;
 	}
 
+	auto selected = c->get<std::vector<std::wstring>> ("selected-files", [] () { return new std::vector<std::wstring> {}; });
+	auto stats = c->get<Selected_stats> ("selected-stats", [] () { return new Selected_stats {}; });
+
+	// An empty pattern matches nothing: the previous selection is dropped
+	if (pattern.empty ())
+	{
+		selected->clear ();
+		*stats = Selected_stats {};
+		redraw_panel (c);
+		return 0;
+	}
+
 	auto regex = make_file_regex (pattern, case_insensitive);
 
 	// A pattern that does not compile leaves the panel untouched
@@ -548,9 +560,6 @@ int apply_file_list_quick_search (::Wenv::Context *c, const std::wstring &patter
 	{
 		return -1;
 	}
-
-	auto selected = c->get<std::vector<std::wstring>> ("selected-files", [] () { return new std::vector<std::wstring> {}; });
-	auto stats = c->get<Selected_stats> ("selected-stats", [] () { return new Selected_stats {}; });
 
 	selected->clear ();
 	*stats = Selected_stats {};
@@ -2625,8 +2634,12 @@ bool FileList::handle_keydown (unsigned int key, int modifiers)
 	// inserting (operator[] on the map would silently add a zero-size rect)
 	auto list_size = get_client_area (path).height - 1;
 
-	// Ctrl+F toggles the quicksearch popup of this panel
-	if (key == 'F' && (modifiers & 1) && !(modifiers & 4))
+	// Ctrl+F and Alt+S toggle the quicksearch popup of this panel
+	if
+	(
+		(key == 'F' && (modifiers & 1) && !(modifiers & 4)) ||
+		(key == 'S' && (modifiers & 4) && !(modifiers & 1))
+	)
 	{
 		toggle_quick_search (current_display, current_context);
 		return true;
