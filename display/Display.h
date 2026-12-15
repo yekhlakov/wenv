@@ -108,9 +108,10 @@ struct Display
 		explicit operator bool () const { return app != nullptr; }
 	};
 
-	// Handle a mouse click at the given character coordinates. Returns true
-	// when an app handled the click (the caller invalidates the modified
-	// characters)
+	// Handle a mouse click at the given character coordinates. A click outside
+	// a popup closes it and reaches the app underneath. Returns true when an
+	// app handled the click or a popup was closed (the caller invalidates the
+	// modified characters)
 	bool handle_mouse_click (int x, int y, int modifiers);
 
 	// Handle a mouse move with a mouse button down (a drag): the event goes

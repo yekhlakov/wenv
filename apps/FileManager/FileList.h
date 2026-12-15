@@ -102,6 +102,13 @@ void show_delete_file_modal (::Wenv::Display::Display *display, ::Wenv::Context 
 // right away
 void set_file_list_sort_mode (::Wenv::Context *c, int sort_mode);
 
+// Apply the quicksearch regex to the given file list panel: every matching
+// entry (files and directories, except the parent entries) becomes the
+// selection, the first match is highlighted and the panel is redrawn. An
+// empty or invalid pattern changes nothing. Returns the number of matches, or
+// -1 when the pattern is empty or does not compile
+int apply_file_list_quick_search (::Wenv::Context *c, const std::wstring &pattern, bool case_insensitive);
+
 class FileList : public App
 {
 	// The per-parameter accessors to the current context (see the .cpp)

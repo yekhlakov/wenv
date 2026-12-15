@@ -51,6 +51,13 @@ struct Modal
 	// block gets one extra line and the typed text counts into the width
 	bool has_input_line;
 
+	// A popup is a compact single-block modal drawn in popup_rect instead of
+	// being centered. Keypresses its app does not consume close the popup and
+	// are processed by the normal display apps afterwards; clicks outside it
+	// close it and reach the apps underneath
+	bool is_popup = false;
+	::Wenv::Display::Rect popup_rect { 0, 0, 0, 0 };
+
 	// The app that draws the optional extra row between the title and the
 	// text (e.g. the drive buttons of the "go to directory" modal); the
 	// buttons of the row are kept in the "modal-extra-buttons" element of
@@ -67,6 +74,8 @@ struct Modal
 		bool has_input_line = false,
 		::Wenv::Apps::App *extra_app = nullptr
 	);
+	// A compact single-block popup drawn in popup_rect
+	explicit Modal (::Wenv::Apps::App *popup_app);
 	~Modal ();
 
 	// Draw the modal centered on top of the display contents

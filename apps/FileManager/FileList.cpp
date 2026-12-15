@@ -12,6 +12,7 @@
 #include "../../display/Palette.h"
 #include "../../display/Window.h"
 #include "FileList.h"
+#include "QuickSearch.h"
 #include "../FileEditor/FileEditor.h"
 #include "../../Context.h"
 
@@ -501,19 +502,100 @@ void show_open_file_modal (::Wenv::Display::Display *display, ::Wenv::Context *c
 	show_open_file_modal_with (display, prefill);
 }
 
-// The compiled case-insensitive regex for the given pattern (the file names
-// are matched the way Windows compares them), nullptr when it does not
-// compile
-static std::unique_ptr<std::wregex> make_file_regex (const std::wstring &pattern)
+// The compiled regex for the given pattern, case-insensitive when requested,
+// nullptr when it does not compile
+static std::unique_ptr<std::wregex> make_file_regex (const std::wstring &pattern, bool case_insensitive = true)
 {
 	try
 	{
-		return std::make_unique<std::wregex> (pattern, std::regex_constants::icase);
+		auto flags = std::regex_constants::ECMAScript;
+
+		if (case_insensitive)
+		{
+			flags |= std::regex_constants::icase;
+		}
+
+		return std::make_unique<std::wregex> (pattern, flags);
 	}
 	catch (const std::regex_error &)
 	{
 		return nullptr;
 	}
+}
+
+// Apply the quicksearch regex to the given file list panel: every matching
+// entry (files and directories, except the parent entries) becomes the
+// selection, the first match is highlighted and the panel is redrawn
+int apply_file_list_quick_search (::Wenv::Context *c, const std::wstring &pattern, bool case_insensitive)
+{
+	if (c == nullptr || pattern.empty ())
+	{
+		return -1;
+	}
+
+	auto pwd = c->get<std::wstring> ("pwd");
+	auto lst = c->get<File_list_type> ("sorted-list");
+
+	if (pwd == nullptr || lst == nullptr)
+	{
+		return -1;
+	}
+
+	auto regex = make_file_regex (pattern, case_insensitive);
+
+	// A pattern that does not compile leaves the panel untouched
+	if (regex == nullptr)
+	{
+		return -1;
+	}
+
+	auto selected = c->get<std::vector<std::wstring>> ("selected-files", [] () { return new std::vector<std::wstring> {}; });
+	auto stats = c->get<Selected_stats> ("selected-stats", [] () { return new Selected_stats {}; });
+
+	selected->clear ();
+	*stats = Selected_stats {};
+
+	auto first_idx = -1;
+	auto count = 0;
+
+	for (int i = 0; i < (int) lst->size (); i++)
+	{
+		auto &fd = (*lst)[i];
+		auto name = std::wstring { fd.cFileName };
+
+		// The parent entries are never matched
+		if (name == L"." || name == L"..")
+		{
+			continue;
+		}
+
+		if (!std::regex_search (name, *regex))
+		{
+			continue;
+		}
+
+		selected->push_back (make_full_path (*pwd, name));
+
+		auto is_dir = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+		auto size = ((unsigned long long) fd.nFileSizeHigh << 32) | fd.nFileSizeLow;
+		apply_stats (c, is_dir, size, true);
+
+		if (first_idx < 0)
+		{
+			first_idx = i;
+		}
+
+		count++;
+	}
+
+	// The first match becomes the highlight; the redraw brings it into view
+	if (first_idx >= 0)
+	{
+		*get_selected_file_idx (c, *pwd) = first_idx;
+	}
+
+	redraw_panel (c);
+	return count;
 }
 
 // The commands of the Select and the Deselect buttons of the regex modals
@@ -2542,6 +2624,13 @@ bool FileList::handle_keydown (unsigned int key, int modifiers)
 	// The path may belong to a sibling column, so look the area up without
 	// inserting (operator[] on the map would silently add a zero-size rect)
 	auto list_size = get_client_area (path).height - 1;
+
+	// Ctrl+F toggles the quicksearch popup of this panel
+	if (key == 'F' && (modifiers & 1) && !(modifiers & 4))
+	{
+		toggle_quick_search (current_display, current_context);
+		return true;
+	}
 
 	// The Ctrl function keys are commands of the func menu, not of the list
 	if (modifiers & 1)

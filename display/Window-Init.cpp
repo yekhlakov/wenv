@@ -11,6 +11,7 @@
 #include "../apps/FileManager/FileListHeader.h"
 #include "../apps/FileManager/FileInfoShort.h"
 #include "../apps/FileManager/FileListSelectedFiles.h"
+#include "../apps/FileManager/QuickSearch.h"
 
 #include "../apps/FileEditor/Colorizer.h"
 #include "../apps/FileEditor/File.h"
@@ -457,6 +458,11 @@ void Window::initialize ()
         auto modal_text = d->add_app (new ::Wenv::Apps::ModalText { L"modal-text" });
         auto modal_text_input = d->add_app (new ::Wenv::Apps::ModalTextInput { L"modal-text-input" });
         auto modal_buttons = d->add_app (new ::Wenv::Apps::ModalButtons { L"modal-buttons" });
+
+        // The quicksearch popup of the file lists: a compact single-block
+        // modal drawn over the panel it was opened for
+        auto quick_search = d->add_app (new ::Wenv::Apps::QuickSearch { L"quicksearch" });
+        d->add_modal ("quicksearch", new ::Wenv::Display::Modal { quick_search });
 
         auto test_modal = new ::Wenv::Display::Modal {
             modal_title,

@@ -55,24 +55,36 @@ void Window::handle_killfocus ()
 }
 
 // Dispatch a key press or key release to the apps of the display: while a modal
-// is visible every event goes to the modal apps only, otherwise the event is
-// forwarded to the apps that want all keypresses (e.g. the func menu) and then
-// to the focused app (if any). The Escape key closes the display when no app
-// has consumed it, so the apps own the key
+// is visible every event goes to the modal apps only, unless it is a popup and
+// the app does not consume a key press: then the popup closes and the key is
+// processed by the normal apps below. Otherwise the event is forwarded to the
+// apps that want all keypresses (e.g. the func menu) and then to the focused
+// app (if any). The Escape key closes the display when no app has consumed it,
+// so the apps own the key
 void Window::dispatch_key_event (WPARAM wParam, int mods, bool pressed)
 {
 	if (current_display->current_modal != nullptr)
 	{
-		// While a modal is visible every key event goes to the modal apps
-		// only; the apps of the underlying layouts receive none of them
+		auto modal = current_display->current_modal;
 		auto ctx = current_display->get_context ("modal");
+		bool consumed = false;
 
 		if (ctx != nullptr)
 		{
-			forward_key_to_apps (current_display->current_modal->apps, ctx, wParam, mods, pressed);
+			consumed = forward_key_to_apps (modal->apps, ctx, wParam, mods, pressed);
 		}
-		invalidate_modified ();
-		return;
+
+		// An unhandled key press closes the popup and falls through to the
+		// normal apps; key releases never close it
+		if (modal->is_popup && pressed && !consumed)
+		{
+			current_display->close_modal ();
+		}
+		else
+		{
+			invalidate_modified ();
+			return;
+		}
 	}
 
 	auto focused_context = current_display->focused_context;

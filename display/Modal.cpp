@@ -70,6 +70,24 @@ Modal::Modal
 	}
 }
 
+// Construct a compact popup: a single-bordered block filled by its app. The
+// popup is positioned and sized explicitly through popup_rect when drawn
+Modal::Modal (::Wenv::Apps::App *popup_app) :
+	border_color { ::Wenv::Display::Palette::Default_color },
+	title_color { ::Wenv::Display::Palette::Default_color },
+	text_color { ::Wenv::Display::Palette::Default_color },
+	grid { new ::Wenv::Layout::Grid {} },
+	inner_grid { nullptr },
+	apps { popup_app },
+	has_input_line { false },
+	is_popup { true }
+{
+	grid->add_row (0, 0, 100);
+	grid->add_column (0, 0, 100);
+	grid->is_exclusive = true;
+	grid->add_block ({ 0, 0, 1, 1 }, 1, nullptr, popup_app);
+}
+
 Modal::~Modal ()
 {
 	delete grid;
@@ -109,6 +127,26 @@ void Modal::draw (::Wenv::Display::Display &display)
 	auto &border_color_used = border ? *border : border_color;
 	auto &title_color_used = title_clr ? *title_clr : title_color;
 	auto &text_color_used = text_clr ? *text_clr : text_color;
+
+	// A popup is drawn in its explicit rectangle (clamped to the display)
+	if (is_popup)
+	{
+		auto x = (std::max) (0, popup_rect.x);
+		auto y = (std::max) (0, popup_rect.y);
+		auto width = (std::min) (popup_rect.width, display_width - x);
+		auto height = (std::min) (popup_rect.height, display_height - y);
+
+		if (width < 2 || height < 2)
+		{
+			return;
+		}
+
+		std::vector<std::vector<wchar_t>> buffer (display_height, std::vector<wchar_t> (display_width + 1, L' '));
+		grid->bake ({ x, y, width, height }, buffer, "modal");
+		display.draw_grid (*grid, "modal", ctx, border_color_used, true);
+		display.with_color (::Wenv::Display::Palette::Default_color);
+		return;
+	}
 
 	// The minimal rectangle that can hold the wrapped text
 	std::vector<std::wstring> wrapped_lines;

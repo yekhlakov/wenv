@@ -30,7 +30,7 @@ When your changes alter the code structure (new/moved/removed files or directori
 │ └─test.exe		-- built binary (build output, not source)
 ├─/apps		-- application fragments ("apps" shown inside windows) are here; App.h/App.cpp define the base App class
 │ ├─/FileEditor	-- The text file viewer/editor app collection (File file wrapper, the editor, its status bar, the hex view of the raw file bytes, the colorizers selected by file extension)
-│ ├─/FileManager -- The file manager app collection (file list, its header, short file info panel)
+│ ├─/FileManager -- The file manager app collection (file list, its header, short file info panel, quicksearch popup)
 │ ├─/FuncMenu	-- The menu of functional keys (to be displayed in the bottom of the screen)
 │ └─/Modal	-- The modal box components (title, text, text input, buttons, the extra click-only buttons row, the scrollable encoding list)
 ├─/display	-- window management and displaying of information; Display (core + Output/Input/Init parts), Window (core + Init/Input parts), Modal, Character, Palette

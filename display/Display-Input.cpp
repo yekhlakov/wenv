@@ -104,16 +104,45 @@ Display::App_hit Display::find_hit_app (int x, int y)
 }
 
 // Handle a mouse click at the given character coordinates. The click goes to
-// the app under the mouse (a modal one when a modal is visible). Returns true
-// when an app handled the click (the caller invalidates the modified
-// characters)
+// the app under the mouse (a modal one when a modal is visible). A popup
+// ignores the clicks inside it except those its app handles; a click outside
+// the popup closes it and reaches the apps underneath. Returns true when an app
+// handled the click or the popup was closed (the caller invalidates the
+// modified characters)
 bool Display::handle_mouse_click (int x, int y, int modifiers)
 {
+	auto popup_closed = false;
+
+	if (current_modal != nullptr && current_modal->is_popup)
+	{
+		auto rect = current_modal->popup_rect;
+		auto inside = x >= rect.x && x < rect.x + rect.width &&
+			y >= rect.y && y < rect.y + rect.height;
+
+		if (inside)
+		{
+			auto hit = find_hit_app (x, y);
+
+			if (!hit)
+			{
+				// A click on the popup border is ignored
+				return false;
+			}
+
+			Pos position { x - hit.client_area.x, y - hit.client_area.y };
+			return hit.app->with_context (hit.context)->handle_click (hit.client_area, position, modifiers);
+		}
+
+		// A click outside the popup closes it and invokes the normal action
+		close_modal ();
+		popup_closed = true;
+	}
+
 	auto hit = find_hit_app (x, y);
 
 	if (!hit)
 	{
-		return false;
+		return popup_closed;
 	}
 
 	// The position of the click within the app's client area
@@ -124,7 +153,7 @@ bool Display::handle_mouse_click (int x, int y, int modifiers)
 	// The click handler may have changed app state (selection, sort mode,
 	// focus); the caller invalidates the modified characters when the click
 	// was handled
-	return handled;
+	return handled || popup_closed;
 }
 
 // Handle a mouse move with a mouse button held down (a drag): the event goes
