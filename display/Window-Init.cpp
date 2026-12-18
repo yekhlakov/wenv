@@ -17,6 +17,7 @@
 #include "../apps/FileEditor/File.h"
 #include "../apps/FileEditor/FileEditor.h"
 #include "../apps/FileEditor/FileEditorStatusBar.h"
+#include "../apps/FileEditor/SearchPopup.h"
 
 #include "../apps/Modal/ModalTitle.h"
 #include "../apps/Modal/ModalText.h"
@@ -123,6 +124,17 @@ std::vector<::Wenv::Apps::FuncMenuCommand> * make_func_menu_file_editor_commands
 		[] (::Wenv::Display::Display *display, ::Wenv::Context *context)
 		{
 			::Wenv::Apps::editor_toggle_editing (display, context);
+		}
+	};
+
+	// F7 opens the search popup of the text view (the same popup Ctrl+F and
+	// Alt+S toggle from the editor itself)
+	(*commands)[6] = {
+		L"Search",
+
+		[] (::Wenv::Display::Display *display, ::Wenv::Context *context)
+		{
+			::Wenv::Apps::toggle_editor_search (display, context);
 		}
 	};
 
@@ -548,8 +560,9 @@ void Window::initialize ()
 
 	// The default command list of the editor: F2 saves the file in the
 	// editing mode, F3 cycles the tab width, F6 toggles the editing mode,
-	// F10 exits the display. The alt list holds the Alt+F8 encoding change,
-	// the shift list the Shift+F2 "Save as" command
+	// F7 opens the search popup, F10 exits the display. The alt list holds
+	// the Alt+F8 encoding change, the shift list the Shift+F2 "Save as"
+	// command
 	grid->context->set ("func_menu.default", make_func_menu_file_editor_commands ());
 	grid->context->set ("func_menu.alt", make_func_menu_file_editor_alt_commands ());
 	grid->context->set ("func_menu.shift", make_func_menu_file_editor_shift_commands ());
@@ -596,6 +609,11 @@ void Window::initialize ()
                 ::Wenv::Display::Palette::Warning_element_color
             }
         );
+
+        // The search popup of the text view: a compact single-block modal
+        // positioned by the toggle command just below the status bar
+        auto search_popup = d->add_app (new ::Wenv::Apps::SearchPopup { L"search-popup" });
+        d->add_modal ("search", new ::Wenv::Display::Modal { search_popup });
 
         add_display ("file-editor", d);
     }

@@ -1,6 +1,7 @@
 #include <Windows.h>
 #include <algorithm>
 #include <iterator>
+#include <regex>
 #include <string>
 #include <vector>
 #include "../../display/Display.h"
@@ -12,6 +13,7 @@
 #include "Colorizer.h"
 #include "File.h"
 #include "FileEditor.h"
+#include "SearchPopup.h"
 
 namespace Wenv::Apps
 {
@@ -548,6 +550,8 @@ void FileEditor::redraw (const std::string &path)
 
 		// The selections are not kept across the opened files: opening the
 		// file again starts with none
+		search_matches.clear ();
+		search_current = -1;
 		clear_selection ();
 		hex_view.clear_selection ();
 	}
@@ -875,6 +879,9 @@ void FileEditor::update_func_menu (bool is_editing, bool hex_mode)
 			(*commands)[2].name = L"";
 			(*commands)[3].name = L"Text";
 			(*commands)[5].name = is_editing ? L"View" : L"Edit";
+
+			// The search works over the text lines, not the raw bytes
+			(*commands)[6].name = L"";
 		}
 		else
 		{
@@ -885,6 +892,7 @@ void FileEditor::update_func_menu (bool is_editing, bool hex_mode)
 			(*commands)[2].name = L"TabSz";
 			(*commands)[3].name = L"Hex";
 			(*commands)[5].name = is_editing ? L"View" : L"Edit";
+			(*commands)[6].name = L"Search";
 		}
 	}
 
@@ -904,6 +912,249 @@ void FileEditor::update_func_menu (bool is_editing, bool hex_mode)
 		// The same holds for the Shift+F2 "SaveAs" command
 		(*shift_commands)[1].name = is_editing ? L"SaveAs" : L"";
 	}
+}
+
+bool FileEditor::is_hex_mode ()
+{
+	auto full_path = get_full_path ();
+
+	return !full_path.empty () && current_display != nullptr && *get_file_hex_mode (full_path);
+}
+
+int FileEditor::search_run (const std::wstring &pattern, bool case_insensitive)
+{
+	auto file = get_file ();
+
+	// An empty pattern has nothing to search for: the selection is dropped
+	if (file == nullptr || pattern.empty ())
+	{
+		search_clear ();
+		return 0;
+	}
+
+	std::wregex regex;
+
+	try
+	{
+		// The lines of the file are searched as the lines of one text: the
+		// anchors match at every line boundary
+		auto flags = std::regex_constants::ECMAScript | std::regex_constants::multiline;
+
+		if (case_insensitive)
+		{
+			flags |= std::regex_constants::icase;
+		}
+
+		regex = std::wregex { pattern, flags };
+	}
+	catch (const std::regex_error &)
+	{
+		// A broken regex leaves the current matches and the selection alone
+		return -1;
+	}
+
+	// The search spans the whole file: the remaining content is loaded
+	file->load_all ();
+
+	// The whole content as one text, the lines separated by newline
+	// characters; the wide offset of the start of every line is remembered
+	std::wstring text;
+	std::vector<size_t> line_starts;
+	std::vector<int> wide_lengths;
+
+	for (auto it = file->lines.begin (); it != file->lines.end (); ++it)
+	{
+		line_starts.push_back (text.size ());
+
+		auto wide = maxy::strings::utf8towchar (it->raw_data);
+		wide_lengths.push_back ((int) wide.size ());
+		text += wide;
+
+		if (std::next (it) != file->lines.end ())
+		{
+			text += L'\n';
+		}
+	}
+
+	// The wide offset in the text mapped to the file position. The matches
+	// are found in order, so the cursor walks the content only forward.
+	int current_line = 0;
+	int current_wide = 0;
+	int current_byte = 0;
+	auto line_it = file->lines.begin ();
+
+	auto to_position = [&] (size_t offset, int *line, int *pos)
+	{
+		while (current_line + 1 < (int) line_starts.size () && offset >= line_starts[current_line + 1])
+		{
+			current_line++;
+			current_wide = 0;
+			current_byte = 0;
+			++line_it;
+		}
+
+		// A match ending in the newline is clamped to the end of the line
+		auto target = (int) (offset - line_starts[current_line]);
+		target = min (target, wide_lengths[current_line]);
+
+		while (current_wide < target && current_byte < (int) line_it->raw_data.size ())
+		{
+			auto length = utf8_char_length (line_it->raw_data[current_byte]);
+			auto wide = maxy::strings::utf8towchar (line_it->raw_data.substr (current_byte, length));
+
+			current_wide += (int) wide.size ();
+			current_byte += length;
+		}
+
+		*line = current_line;
+		*pos = current_byte;
+	};
+
+	search_matches.clear ();
+	search_current = -1;
+
+	for (std::wsregex_iterator match { text.begin (), text.end (), regex }, end; match != end; ++match)
+	{
+		auto length = (size_t) match->length ();
+
+		// An empty match selects nothing
+		if (length == 0)
+		{
+			continue;
+		}
+
+		SelectedRange range;
+		to_position ((size_t) match->position (), &range.start_line, &range.start_pos);
+		to_position ((size_t) match->position () + length, &range.end_line, &range.end_pos);
+
+		// A match that has collapsed after the mapping selects nothing
+		if (range.start_line == range.end_line && range.start_pos >= range.end_pos)
+		{
+			continue;
+		}
+
+		search_matches.push_back (range);
+	}
+
+	// Nothing found: the previous selection is dropped
+	if (search_matches.empty ())
+	{
+		clear_selection ();
+		return 0;
+	}
+
+	// The first match is selected and shown
+	search_current = 0;
+	selected_ranges.clear ();
+	selected_ranges.push_back (search_matches.front ());
+	selection_finalized = true;
+
+	reveal_search_match ();
+
+	return (int) search_matches.size ();
+}
+
+void FileEditor::search_step (int direction)
+{
+	// There is nothing to step through with less than two matches
+	if (search_current < 0 || search_matches.size () < 2)
+	{
+		return;
+	}
+
+	auto count = (int) search_matches.size ();
+	search_current = ((search_current + direction) % count + count) % count;
+
+	selected_ranges.clear ();
+	selected_ranges.push_back (search_matches[search_current]);
+	selection_finalized = true;
+
+	reveal_search_match ();
+}
+
+void FileEditor::search_select_all ()
+{
+	// No matches: there is nothing to select
+	if (search_matches.empty ())
+	{
+		return;
+	}
+
+	selected_ranges = search_matches;
+	selection_finalized = true;
+}
+
+void FileEditor::search_clear ()
+{
+	search_matches.clear ();
+	search_current = -1;
+
+	clear_selection ();
+}
+
+void FileEditor::reveal_search_match ()
+{
+	if (search_current < 0 || search_current >= (int) search_matches.size ())
+	{
+		return;
+	}
+
+	auto full_path = get_full_path ();
+	auto path = get_focused_path ();
+	auto file = get_file ();
+
+	if (full_path.empty () || path == nullptr || file == nullptr || current_display == nullptr)
+	{
+		return;
+	}
+
+	auto range = search_matches[search_current];
+
+	// The editing mode keeps the cursor on the match and the viewport
+	// follows the cursor during the redraw
+	if (*get_is_editing ())
+	{
+		auto cursor_line = get_file_cursor_line (full_path);
+		auto cursor_pos = get_file_cursor_pos (full_path);
+
+		*cursor_line = range.start_line;
+		*cursor_pos = range.start_pos;
+
+		return;
+	}
+
+	// The viewing mode scrolls the viewport to the match
+	auto area = get_client_area (*path);
+	auto top = get_file_top_line (full_path);
+	auto left = get_file_left_column (full_path);
+	auto height = max (area.height, 1);
+	auto width = max (area.width, 1);
+
+	if (range.start_line < *top)
+	{
+		*top = range.start_line;
+	}
+
+	if (range.start_line >= *top + height)
+	{
+		*top = range.start_line - height + 1;
+	}
+
+	auto tab_width = *get_tab_width (current_display->get_persistent_context ());
+	auto display_pos = file_line_display_pos (file, range.start_line, range.start_pos, tab_width);
+
+	if (display_pos < *left)
+	{
+		*left = display_pos;
+	}
+
+	if (display_pos >= *left + width)
+	{
+		*left = display_pos - width + 1;
+	}
+
+	*left = max (*left, 0);
+	*top = max (*top, 0);
 }
 
 void FileEditor::draw_hex_view (const std::string &path, const std::wstring &full_path, ::Wenv::Display::Rect area, File *file)
@@ -2017,6 +2268,21 @@ bool FileEditor::handle_keydown (unsigned int key, int modifiers)
 	// The modifier flag of the shift key (see Window::current_mods)
 	constexpr int shift = 2;
 
+	// The modifier flag of the alt key (see Window::current_mods)
+	constexpr int alt = 4;
+
+	// Ctrl+F and Alt+S toggle the search popup, the F7 func menu command
+	// opens and closes it as well
+	if
+	(
+		(key == 'F' && (modifiers & ctrl) && !(modifiers & alt)) ||
+		(key == 'S' && (modifiers & alt) && !(modifiers & ctrl))
+	)
+	{
+		toggle_editor_search (current_display, current_context);
+		return true;
+	}
+
 	// The Escape key is owned by the editor: it closes the editor unless
 	// it is editing a file with unsaved changes, which cannot be lost by
 	// an accidental keypress
@@ -2909,6 +3175,16 @@ void FileEditor::record_undo (UndoOperation op)
 	undo_stack.push_back (op);
 }
 
+void FileEditor::chain_undo (int first)
+{
+	// Every operation after the first one belongs to the same multi-range
+	// edit: undoing it continues with the operation before it
+	for (auto i = first + 1; i < (int) undo_stack.size (); i++)
+	{
+		undo_stack[i].chain = true;
+	}
+}
+
 // True when the byte is a utf-8 continuation byte (10xxxxxx)
 static bool is_utf8_continuation (char byte)
 {
@@ -3421,19 +3697,41 @@ bool FileEditor::copy_hex_selection ()
 	return copy_to_clipboard (current_display->window->hwnd, text);
 }
 
-bool FileEditor::normalize_selection (int *start_line, int *start_pos, int *end_line, int *end_pos)
+// The selected ranges oriented from their earlier end and ordered by their
+// place in the file, so the direction the selections were made in and the
+// order they are listed in do not affect the result
+static std::vector<SelectedRange> ordered_ranges (const std::vector<SelectedRange> &ranges)
+{
+	std::vector<SelectedRange> ordered = ranges;
+
+	for (auto &range : ordered)
+	{
+		if (pos_less (range.end_line, range.end_pos, range.start_line, range.start_pos))
+		{
+			std::swap (range.start_line, range.end_line);
+			std::swap (range.start_pos, range.end_pos);
+		}
+	}
+
+	std::sort (ordered.begin (), ordered.end (), [] (const SelectedRange &a, const SelectedRange &b)
+	{
+		return pos_less (a.start_line, a.start_pos, b.start_line, b.start_pos);
+	});
+
+	return ordered;
+}
+
+bool FileEditor::normalize_range (SelectedRange range, int *start_line, int *start_pos, int *end_line, int *end_pos)
 {
 	auto file = get_file ();
 
 	// Nothing to work with beyond the loaded content
-	if (file == nullptr || selected_ranges.empty () || file->lines.empty ())
+	if (file == nullptr || file->lines.empty ())
 	{
 		return false;
 	}
 
 	// The range oriented from the earlier end to the later one
-	auto range = selected_ranges.front ();
-
 	if (pos_less (range.end_line, range.end_pos, range.start_line, range.start_pos))
 	{
 		std::swap (range.start_line, range.end_line);
@@ -3462,15 +3760,8 @@ bool FileEditor::normalize_selection (int *start_line, int *start_pos, int *end_
 	return true;
 }
 
-std::string FileEditor::selection_text ()
+std::string FileEditor::range_text (int start_line, int start_pos, int end_line, int end_pos)
 {
-	int start_line, start_pos, end_line, end_pos;
-
-	if (!normalize_selection (&start_line, &start_pos, &end_line, &end_pos))
-	{
-		return {};
-	}
-
 	auto file = get_file ();
 	auto it = line_iterator (file, start_line);
 
@@ -3494,6 +3785,59 @@ std::string FileEditor::selection_text ()
 		}
 
 		text += "\n" + end_it->raw_data.substr (0, end_pos);
+	}
+
+	return text;
+}
+
+std::string FileEditor::selection_text ()
+{
+	auto file = get_file ();
+
+	if (file == nullptr || file->lines.empty ())
+	{
+		return {};
+	}
+
+	auto ranges = ordered_ranges (selected_ranges);
+	std::string text;
+
+	// The end of the range copied last: the separator to the next range
+	// depends on where it ends
+	int previous_line = 0;
+	int previous_pos = 0;
+	bool has_previous = false;
+
+	for (const auto &range : ranges)
+	{
+		int start_line, start_pos, end_line, end_pos;
+
+		if (!normalize_range (range, &start_line, &start_pos, &end_line, &end_pos))
+		{
+			continue;
+		}
+
+		if (has_previous)
+		{
+			if (start_line != previous_line)
+			{
+				// The ranges of different lines are separated by a newline
+				text += '\n';
+			}
+			else if (start_pos > previous_pos)
+			{
+				// The ranges of the same line are separated by a space only
+				// when there are characters between them; the adjacent ones
+				// are joined directly
+				text += ' ';
+			}
+		}
+
+		text += range_text (start_line, start_pos, end_line, end_pos);
+
+		previous_line = end_line;
+		previous_pos = end_pos;
+		has_previous = true;
 	}
 
 	return text;
@@ -3659,31 +4003,68 @@ bool FileEditor::paste_clipboard (int *cursor_line, int *cursor_pos)
 		return false;
 	}
 
-	// The selected fragment is replaced by the text: the deletion records
-	// its own undo operation and lands the cursor at its place
-	if (!selected_ranges.empty ())
+	// Nothing selected: the text goes to the cursor place
+	if (selected_ranges.empty ())
 	{
-		delete_selection (cursor_line, cursor_pos);
+		return insert_text (text, cursor_line, cursor_pos);
 	}
 
-	// The text is inserted at the cursor place
-	return insert_text (text, cursor_line, cursor_pos);
+	// The text replaces every selected range (so it is duplicated when there
+	// are several of them): the ranges are processed from the last one to the
+	// first, so that the positions of the ranges still to process stay valid
+	auto ranges = ordered_ranges (selected_ranges);
+
+	// The replacements of all the ranges form one multi-range edit
+	auto undo_start = (int) undo_stack.size ();
+
+	bool replaced_any = false;
+
+	for (auto it = ranges.rbegin (); it != ranges.rend (); ++it)
+	{
+		int start_line, start_pos, end_line, end_pos;
+
+		if (!normalize_range (*it, &start_line, &start_pos, &end_line, &end_pos))
+		{
+			continue;
+		}
+
+		delete_range (start_line, start_pos, end_line, end_pos);
+
+		*cursor_line = start_line;
+		*cursor_pos = start_pos;
+
+		insert_text (text, cursor_line, cursor_pos);
+
+		replaced_any = true;
+	}
+
+	chain_undo (undo_start);
+
+	// The selection is consumed by the replacement
+	selected_ranges.clear ();
+	selection_finalized = true;
+
+	// The selection held nothing to replace: the text goes to the cursor place
+	if (!replaced_any)
+	{
+		return insert_text (text, cursor_line, cursor_pos);
+	}
+
+	return true;
 }
 
-bool FileEditor::delete_selection (int *cursor_line, int *cursor_pos)
+bool FileEditor::delete_range (int start_line, int start_pos, int end_line, int end_pos)
 {
-	// The text of the selection goes into the undo operation
-	auto removed = selection_text ();
+	auto file = get_file ();
 
-	int start_line, start_pos, end_line, end_pos;
-
-	// Nothing selected: the plain single-character behavior applies
-	if (!normalize_selection (&start_line, &start_pos, &end_line, &end_pos))
+	if (file == nullptr || file->lines.empty ())
 	{
 		return false;
 	}
 
-	auto file = get_file ();
+	// The text of the range goes into the undo operation
+	auto removed = range_text (start_line, start_pos, end_line, end_pos);
+
 	auto it = line_iterator (file, start_line);
 
 	// The tail of the first line and the head of the last one merge
@@ -3707,14 +4088,6 @@ bool FileEditor::delete_selection (int *cursor_line, int *cursor_pos)
 	// The edited line may have become the longest one
 	file->measure (*it);
 
-	// The cursor is left at the place of the removal
-	*cursor_line = start_line;
-	*cursor_pos = start_pos;
-
-	// The selection is consumed by the deletion
-	selected_ranges.erase (selected_ranges.begin ());
-	selection_finalized = true;
-
 	// The undo operation inserts the removed text back
 	record_undo
 	({
@@ -3727,6 +4100,61 @@ bool FileEditor::delete_selection (int *cursor_line, int *cursor_pos)
 	// The merged line may be colored differently; after a range spanning
 	// several lines the line following it is the first one still trustworthy
 	file->recolorize_from (start_line, start_line == end_line ? start_line : start_line + 1);
+
+	return true;
+}
+
+bool FileEditor::delete_selection (int *cursor_line, int *cursor_pos)
+{
+	auto file = get_file ();
+
+	if (file == nullptr)
+	{
+		return false;
+	}
+
+	// Every selected range is removed, from the last one to the first so
+	// that the positions of the ranges still to remove stay valid
+	auto ranges = ordered_ranges (selected_ranges);
+
+	// The deletions of all the ranges form one multi-range edit
+	auto undo_start = (int) undo_stack.size ();
+
+	bool removed_any = false;
+	int first_line = 0;
+	int first_pos = 0;
+
+	for (auto it = ranges.rbegin (); it != ranges.rend (); ++it)
+	{
+		int start_line, start_pos, end_line, end_pos;
+
+		if (!normalize_range (*it, &start_line, &start_pos, &end_line, &end_pos))
+		{
+			continue;
+		}
+
+		delete_range (start_line, start_pos, end_line, end_pos);
+
+		first_line = start_line;
+		first_pos = start_pos;
+		removed_any = true;
+	}
+
+	chain_undo (undo_start);
+
+	// Nothing selected: the plain single-character behavior applies
+	if (!removed_any)
+	{
+		return false;
+	}
+
+	// The cursor is left at the place of the first removal
+	*cursor_line = first_line;
+	*cursor_pos = first_pos;
+
+	// The selection is consumed by the deletion
+	selected_ranges.clear ();
+	selection_finalized = true;
 
 	return true;
 }
@@ -3771,12 +4199,31 @@ bool FileEditor::replace_selection (unsigned int key, int modifiers, int *cursor
 
 	if (multiline)
 	{
-		if (!delete_selection (cursor_line, cursor_pos))
+		int start_line, start_pos, end_line, end_pos;
+
+		if (!normalize_range (range, &start_line, &start_pos, &end_line, &end_pos))
 		{
 			return false;
 		}
 
-		return insert_typed_char (key, modifiers, cursor_line, cursor_pos);
+		// The deletion and the insertion of the replacement are undone
+		// together
+		auto undo_start = (int) undo_stack.size ();
+
+		delete_range (start_line, start_pos, end_line, end_pos);
+
+		*cursor_line = start_line;
+		*cursor_pos = start_pos;
+
+		// The range is consumed by the replacement
+		selected_ranges.erase (selected_ranges.begin ());
+		selection_finalized = true;
+
+		auto inserted = insert_typed_char (key, modifiers, cursor_line, cursor_pos);
+
+		chain_undo (undo_start);
+
+		return inserted;
 	}
 
 	// The single-line replacement: the selection content is erased and the
@@ -3835,24 +4282,33 @@ bool FileEditor::undo_last (int *cursor_line, int *cursor_pos)
 		return false;
 	}
 
-	auto op = undo_stack.back ();
-	undo_stack.pop_back ();
+	// The operations of one multi-range edit form a chain: while the applied
+	// operation is chained to the previous one, the undo continues with it
+	bool undo_more = true;
 
-	if (op.type == UndoType::insert)
+	while (undo_more && !undo_stack.empty ())
 	{
-		apply_undo_insert (op, cursor_line, cursor_pos);
-	}
-	else if (op.type == UndoType::replace)
-	{
-		apply_undo_replace (op, cursor_line, cursor_pos);
-	}
-	else if (op.type == UndoType::raw)
-	{
-		apply_undo_raw (op, cursor_line, cursor_pos);
-	}
-	else
-	{
-		apply_undo_remove (op, cursor_line, cursor_pos);
+		auto op = undo_stack.back ();
+		undo_stack.pop_back ();
+
+		if (op.type == UndoType::insert)
+		{
+			apply_undo_insert (op, cursor_line, cursor_pos);
+		}
+		else if (op.type == UndoType::replace)
+		{
+			apply_undo_replace (op, cursor_line, cursor_pos);
+		}
+		else if (op.type == UndoType::raw)
+		{
+			apply_undo_raw (op, cursor_line, cursor_pos);
+		}
+		else
+		{
+			apply_undo_remove (op, cursor_line, cursor_pos);
+		}
+
+		undo_more = op.chain;
 	}
 
 	return true;

@@ -189,6 +189,44 @@ static std::wstring make_full_path (const std::wstring &pwd, const std::wstring 
 	return pwd + L"\\" + name;
 }
 
+// Put the given text onto the windows clipboard as CF_UNICODETEXT
+static bool copy_text_to_clipboard (HWND window, const std::wstring &text)
+{
+	// The clipboard serves a single opener at a time: the failure leaves
+	// the previous content in place
+	if (!OpenClipboard (window))
+	{
+		return false;
+	}
+
+	auto copied = false;
+	auto handle = GlobalAlloc (GMEM_MOVEABLE, (text.size () + 1) * sizeof (wchar_t));
+
+	if (handle != nullptr)
+	{
+		auto data = (wchar_t *) GlobalLock (handle);
+
+		if (data != nullptr)
+		{
+			wmemcpy (data, text.c_str (), text.size () + 1);
+			GlobalUnlock (handle);
+
+			// On success the system owns the allocation, on failure it is
+			// freed here
+			copied = SetClipboardData (CF_UNICODETEXT, handle) != nullptr;
+		}
+
+		if (!copied)
+		{
+			GlobalFree (handle);
+		}
+	}
+
+	CloseClipboard ();
+
+	return copied;
+}
+
 // Add the entry (its kind and size) to the selection totals of the given
 // context, or take it out of them when is_added is false
 static void apply_stats (::Wenv::Context *c, bool is_dir, unsigned long long size, bool is_added)
@@ -2634,19 +2672,52 @@ bool FileList::handle_keydown (unsigned int key, int modifiers)
 	// inserting (operator[] on the map would silently add a zero-size rect)
 	auto list_size = get_client_area (path).height - 1;
 
+	// The modifier flags of the control, the shift and the alt keys (see
+	// Window::current_mods)
+	constexpr int ctrl = 1;
+	constexpr int shift = 2;
+	constexpr int alt = 4;
+
 	// Ctrl+F and Alt+S toggle the quicksearch popup of this panel
 	if
 	(
-		(key == 'F' && (modifiers & 1) && !(modifiers & 4)) ||
-		(key == 'S' && (modifiers & 4) && !(modifiers & 1))
+		(key == 'F' && (modifiers & ctrl) && !(modifiers & alt)) ||
+		(key == 'S' && (modifiers & alt) && !(modifiers & ctrl))
 	)
 	{
 		toggle_quick_search (current_display, current_context);
 		return true;
 	}
 
+	// Ctrl+Shift+C copies the name of the highlighted entry, the added Alt
+	// key copies its full path instead
+	if (key == 'C' && (modifiers & ctrl) && (modifiers & shift))
+	{
+		if (*idx >= 0 && *idx < (int) lst->size ())
+		{
+			auto name = std::wstring { (*lst)[*idx].cFileName };
+			auto text = (modifiers & alt) ? make_full_path (*pwd, name) : name;
+
+			// The full path is canonicalized, so the ".." entry yields the
+			// parent directory rather than a path ending in ".."
+			if (modifiers & alt)
+			{
+				wchar_t canonical[2000];
+
+				if (PathCanonicalize (canonical, text.c_str ()))
+				{
+					text = canonical;
+				}
+			}
+
+			copy_text_to_clipboard (current_display->window->hwnd, text);
+		}
+
+		return true;
+	}
+
 	// The Ctrl function keys are commands of the func menu, not of the list
-	if (modifiers & 1)
+	if (modifiers & ctrl)
 	{
 		return false;
 	}

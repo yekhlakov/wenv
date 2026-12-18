@@ -206,6 +206,10 @@ public:
 	// load the next chunk. Safe to call every redraw.
 	void ensure_loaded (int top_line, int visible_height);
 
+	// Load the whole remaining content of the file: saving and the search
+	// need all the lines, not just the visible ones
+	void load_all ();
+
 	// Save the current content of the file: the remaining content is
 	// loaded first, then the lines are written with their own newlines,
 	// the BOM of the source file (if any) is preserved. Returns true on
@@ -246,9 +250,6 @@ private:
 
 	// Determine the newline of the file from the beginning of its content
 	void detect_newline (const std::string &raw);
-
-	// Load the remaining content of the file; saving needs the whole of it
-	void load_all ();
 
 	void load_more ();
 };

@@ -87,6 +87,11 @@ struct UndoOperation
 	std::string raw_removed;
 	std::string raw_inserted;
 	bool raw_text = false;
+
+	// True when the operation is a part of a multi-range edit recorded as a
+	// chain: undoing it must also undo the operation before it in the stack
+	// (which in turn may be chained further)
+	bool chain = false;
 };
 
 // A range of the selected file characters: from (start_line, start_pos)
@@ -256,9 +261,9 @@ protected:
 	// there is nothing to remove
 	bool delete_at_cursor (int *cursor_line, int *cursor_pos);
 
-	// Remove the whole first selected range, merging the lines it spans into
-	// one; the selection is consumed. Returns false when there is nothing
-	// selected to remove
+	// Remove the whole selection: every selected range is deleted, merging the
+	// lines each of them spans into one; the selection is consumed. Returns
+	// false when there is nothing selected to remove
 	bool delete_selection (int *cursor_line, int *cursor_pos);
 
 	// Replace the first selected range with the characters produced by the
@@ -267,15 +272,23 @@ protected:
 	// Returns false when there is no selection or the key produces no text
 	bool replace_selection (unsigned int key, int modifiers, int *cursor_line, int *cursor_pos);
 
-	// The first selected range oriented from its earlier end to the later
-	// one and clamped to the loaded content; false when there is nothing
-	// selected to work with
-	bool normalize_selection (int *start_line, int *start_pos, int *end_line, int *end_pos);
+	// The given range oriented from its earlier end to the later one and
+	// clamped to the loaded content; false when the range selects nothing
+	bool normalize_range (SelectedRange range, int *start_line, int *start_pos, int *end_line, int *end_pos);
 
-	// The text of the first selected range: the tail of its first line, the
-	// whole lines between the range ends and the head of the last one,
-	// joined with the newline characters; empty when there is nothing
-	// selected
+	// The text of the given oriented and clamped range: the tail of its first
+	// line, the whole lines between the range ends and the head of the last
+	// one, joined with the newline characters
+	std::string range_text (int start_line, int start_pos, int end_line, int end_pos);
+
+	// Remove the given oriented and clamped range, recording the undo
+	// operation that puts its text back; the cursor is left at the place of
+	// the removal. Returns false when the file is not loaded
+	bool delete_range (int start_line, int start_pos, int end_line, int end_pos);
+
+	// The text of all the selected ranges: the ranges of the same line are
+	// separated by a space when there are characters between them, the ranges
+	// of different lines by a newline; empty when there is nothing selected
 	std::string selection_text ();
 
 	// The selected text to the windows clipboard; false when there is
@@ -288,8 +301,9 @@ protected:
 	// to insert
 	bool insert_text (const std::string &utf8, int *cursor_line, int *cursor_pos);
 
-	// The clipboard text pasted at the cursor or in place of the selection
-	// when there is one; false when the clipboard holds no text
+	// The clipboard text pasted in place of every selected range (so it is
+	// duplicated when there are several of them), or at the cursor when
+	// nothing is selected; false when the clipboard holds no text
 	bool paste_clipboard (int *cursor_line, int *cursor_pos);
 
 	// Move the cursor to the first character of the nearest word to the left,
@@ -345,8 +359,14 @@ protected:
 	// marker up to date
 	void record_undo (UndoOperation op);
 
-	// Apply the last undo operation and drop it; returns false when the
-	// stack is empty
+	// Chain the undo operations recorded after the given stack size to the
+	// first one of them: undoing a chained operation continues with the
+	// previous one, so the whole multi-range edit is undone at once
+	void chain_undo (int first);
+
+	// Apply the last undo operation and drop it, continuing with the chained
+	// operations before it while their chain flag is set; returns false when
+	// the stack is empty
 	bool undo_last (int *cursor_line, int *cursor_pos);
 
 	// The apply functions of the three undo operation kinds
@@ -358,6 +378,16 @@ protected:
 	// The selected character ranges of the file; the keyboard and the mouse
 	// manipulate the first one of the list
 	std::vector<SelectedRange> selected_ranges;
+
+	// The ranges of the matches of the last search and the index of the one
+	// currently selected; empty when no search has been run
+	std::vector<SelectedRange> search_matches;
+	int search_current = -1;
+
+	// Bring the current search match into view: the editing mode moves the
+	// cursor to it (the viewport follows the cursor), the viewing one scrolls
+	// the viewport to it
+	void reveal_search_match ();
 
 	// True while no keyboard selection is in progress: the next
 	// shift-assisted cursor movement drops the first range and starts a new
@@ -406,6 +436,29 @@ public:
 	// Forget the selection: used when a new file is opened and when the
 	// current one is closed
 	void clear_selection () { selected_ranges.clear (); selection_finalized = true; mouse_selecting = false; }
+
+	// True when the current file is shown in the hex view
+	bool is_hex_mode ();
+
+	// Run the regex over the whole content of the file: the first match
+	// becomes the selection and is scrolled into view. Returns the number of
+	// matches; a negative result means the regex is invalid and nothing was
+	// changed
+	int search_run (const std::wstring &pattern, bool case_insensitive);
+
+	// Move the selection to the next (direction 1) or previous (direction -1)
+	// match, wrapping around the ends of the match list
+	void search_step (int direction);
+
+	// Make every match of the last search a selected range
+	void search_select_all ();
+
+	// Drop the matches of the last search and the selection they made
+	void search_clear ();
+
+	// The number of the matches of the last search and the index of the one
+	// currently selected (-1 when there are none)
+	int search_current_index () const { return search_current; }
 
 	// Discard all the changes of the session by applying the whole undo
 	// stack, emptying it in the process
